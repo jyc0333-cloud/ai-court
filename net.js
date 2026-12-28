@@ -66,7 +66,7 @@ const Fire = (() => {
         get: p => db.ref(p).once('value').then(s => s.val(), () => null),
         claim: (p, v) => db.ref(p).transaction(c => c === null ? clean(v) : undefined).then(r => r.committed, () => false),
       };
-      db.ref('.info/connected').on('value', s => { api.online = !!s.val(); document.body.classList.toggle('offline', !api.online); });
+      let once = false; db.ref('.info/connected').on('value', s => { api.online = !!s.val(); once = once || api.online; document.body.classList.toggle('offline', once && !api.online); });
       return api;
     })();
     starting.catch(() => { starting = null; });

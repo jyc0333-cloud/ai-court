@@ -59,10 +59,14 @@ function verdictOf(D, c) {
 let composing = false;
 addEventListener('compositionstart', () => composing = true, true);
 addEventListener('compositionend', () => { composing = false; document.dispatchEvent(new Event('composed')); }, true);
+// 누르는 중인 버튼은 손을 뗄 때까지 바꾸지 않아요 (여럿이 한꺼번에 들어와도 눌린 것이 사라지지 않게)
+let pressing = null;
+addEventListener('pointerdown', e => pressing = e.target, true);
+for (const k of ['pointerup', 'pointercancel']) addEventListener(k, () => setTimeout(() => { pressing = null; document.dispatchEvent(new Event('composed')); }, 60), true);
 function patch(el, html, fill) {
   if (!el || el._h === html) return false;
   const act = document.activeElement;
-  if (composing && el.contains(act)) { el._late = [html, fill]; if (!el._w) { el._w = 1; document.addEventListener('composed', () => { el._w = 0; const l = el._late; el._late = null; if (l) setTimeout(() => patch(el, ...l), 0); }, { once: true }); } return false; }
+  if ((composing && el.contains(act)) || (pressing && el.contains(pressing))) { el._late = [html, fill]; if (!el._w) { el._w = 1; document.addEventListener('composed', () => { el._w = 0; const l = el._late; el._late = null; if (l) setTimeout(() => patch(el, ...l), 0); }, { once: true }); } return false; }
   el._late = null;
   const keep = {}; $$('input[id],textarea[id]', el).forEach(i => keep[i.id] = i.value);
   const foc = el.contains(act) && act.id ? [act.id, act.selectionStart, act.selectionEnd] : null, sc = $$('[data-sc]', el).map(x => x.scrollTop);
@@ -437,8 +441,10 @@ class Student {
       const L = { con: ['주장', '우리는 ~해야 한다고 생각합니다.', '이유', '왜냐하면 ~이기 때문입니다.'], reb: ['반박할 상대 주장', '상대 팀은 ~라고 했습니다.', '반박하는 이유', '하지만 ~이기 때문에 받아들일 수 없습니다.'], final: ['기억에 남길 한마디', '인공지능 시대에 우리가 지켜야 할 것은 ~입니다.', '이유', '오늘 재판에서 ~가 밝혀졌기 때문입니다.'] }[x.type];
       return `<div class="box fm"><h2>${esc(x.short)}</h2>${ta(x.id, 'c', L[0], L[1])}${ta(x.id, 'r', L[2], L[3], 3)}<p class="lb">증거품 고르기 <small>두 개까지</small></p><div class="evg">${c.ev.map((e, i) => evCard(e, i, ev.includes('' + i), 'pick').replace('data-i=', `data-s="${x.id}" data-i=`)).join('')}</div>${ta(x.id, 'x', '근거 덧붙이기', '이 증거가 왜 우리 주장을 뒷받침하나요? 직접 찾은 자료는 출처도 써요.')}<p class="lb">관련된 AI 윤리 원칙</p><div class="chips">${PRINCIPLES.map(p => `<button type="button" data-a="prin" data-s="${x.id}" data-v="${p[0]}" class="${b.p === p[0] ? 'on' : ''}">${p[0]}</button>`).join('')}</div></div>`; }).join('');
     const mates = slotsOf(this.S, role).filter(x => !mine.includes(x)).map(x => { const b = this.brief(x.id), u = D.slots && D.slots[x.id]; return `<p><b>${esc(x.short)} ${u && D.members[u] ? esc(D.members[u].name) : ''}</b>${esc([b.c, b.r, b.q1, b.q2, b.q3].filter(Boolean).join(' ')) || '<i>아직 준비 중</i>'}</p>`; }).join('');
+    const free = slotsOf(this.S, role).filter(x => this.S.indexOf(x) > D.st.i && !(D.slots && D.slots[x.id] && D.members[D.slots[x.id]]));
+    const open = free.length && mine.length < 2 ? `<div class="box"><h2>비어 있는 발언 칸 <small>지금 맡을 수 있어요</small></h2><div class="slots">${free.map(x => `<button type="button" data-a="slot" data-s="${x.id}" class="slot"><b>${esc(x.short)}</b><span>내가 맡기</span></button>`).join('')}</div></div>` : '';
     const ask = c[role === 'pro' ? 'qPro' : 'qCon'];
-    return `${forms || '<div class="box"><h2>작전 지원</h2><p>증거품을 읽고, 발언을 맡은 친구에게 쓸 만한 이유와 증거를 쪽지로 알려 주세요.</p></div>'}${ask.length ? `<div class="box"><h2>상대가 이렇게 물을지도 몰라요</h2><ul class="qs">${ask.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}<div class="box"><h2>우리 팀 작전판</h2><div class="mates">${mates}</div></div>`;
+    return `${open}${forms || '<div class="box"><h2>작전 지원</h2><p>증거품을 읽고, 발언을 맡은 친구에게 쓸 만한 이유와 증거를 쪽지로 알려 주세요.</p></div>'}${ask.length ? `<div class="box"><h2>상대가 이렇게 물을지도 몰라요</h2><ul class="qs">${ask.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}<div class="box"><h2>우리 팀 작전판</h2><div class="mates">${mates}</div></div>`;
   }
 }
 
