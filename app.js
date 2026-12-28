@@ -539,5 +539,7 @@ const App = (() => {
   });
   const reset = () => { const y = scrollY; setup(setup.demo); scrollTo(0, y); };
   home();
+  // 링크 모음에서 바로 여는 주소: #teacher, #demo
+  const go = location.hash; if (go === '#teacher' || go === '#demo') { history.replaceState(null, '', location.pathname); go === '#demo' ? setup(true) : teach(); }
   return { home, get view() { return view; } };
 })();
