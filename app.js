@@ -21,6 +21,9 @@ function easyOf(c, g) {
   return L;
 }
 const isGroup = m => m.way === 'group';
+/* 학생 수에서 나오는 값: 반 전체 재판의 한 팀 인원, 조마다 들어갈 인원, 한 조의 최대 인원 */
+const teamOf = n => n < 4 ? Math.floor(n / 2) : Math.max(1, Math.min(Math.round(n * .3), 10));
+const sizesOf = (n, gn) => { const a = Array(gn).fill(0); for (let i = 0; i < n; i++) a[Math.floor(i / 2) % gn]++; return a; };
 const groupCase = (m, g) => { const id = String(m.gc || '').split(',')[g || 0]; return id === 'custom' && m.custom ? customCase(m.custom) : CASES.find(c => c.id === id) || CASES[0]; };
 function stagesFor(m) {
   const end = { id: 'refl', t: '나의 AI 윤리 원칙', k: 'refl', m: 2 };
@@ -310,7 +313,7 @@ class Board {
   async auto() {
     if (this.grp) return this.autoSeat();
     const ids = Object.keys(this.D.members || {}); for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[ids[i], ids[j]] = [ids[j], ids[i]]; }
-    const n = ids.length, team = n < 4 ? Math.floor(n / 2) : Math.max(1, Math.min(Math.round(n * .3), 10)), up = {};
+    const n = ids.length, team = teamOf(n), up = {};
     ids.forEach((u, i) => { up[`members/${u}/role`] = i < team ? 'pro' : i < team * 2 ? 'con' : i === team * 2 && this.D.meta.fmt !== 'easy' ? 'clerk' : 'jury'; }); if (n === team * 2 + 1) up[`members/${ids[n - 1]}/role`] = 'jury';
     for (const [p, v] of ents(up)) await this.net.set(this.R + '/' + p, v); await this.net.set(this.R + '/slots', null); this.fill(up); this.banner('역할을 나눴어요');
   }
@@ -571,14 +574,14 @@ class Student {
    체험 재판: 가상의 학생들
    ===================================================================== */
 class Demo {
-  constructor(code, m) { this.R = 'rooms/' + code; this.m = m; this.S = stagesFor(m); this.n = isGroup(m) ? Math.min(28, m.gn * m.gs) : 15; this.tm = []; }
-  name(i) { return `${i + 1} ${['김하늘', '이도윤', '박서연', '정민준', '최지우', '윤아린', '한예준', '강수아', '오유나', '신주원', '임채원', '조은호', '문가온', '배시우', '서다인', '권유진', '남도현', '노은서', '류지호', '민채린', '백승우', '손나은', '안태오', '양서윤', '장하준', '전소율', '차은결', '홍시온'][i]}`; }
+  constructor(code, m) { this.R = 'rooms/' + code; this.m = m; this.S = stagesFor(m); this.n = m.n || 15; this.tn = teamOf(this.n); this.tm = []; }
+  name(i) { return `${i + 1} ${['김하늘', '이도윤', '박서연', '정민준', '최지우', '윤아린', '한예준', '강수아', '오유나', '신주원', '임채원', '조은호', '문가온', '배시우', '서다인', '권유진', '남도현', '노은서', '류지호', '민채린', '백승우', '손나은', '안태오', '양서윤', '장하준', '전소율', '차은결', '홍시온', '고은찬', '구나윤', '나현우', '도지안', '마하린', '변시윤', '설아윤', '심도현', '엄지유', '유건우', '주하은', '표민재'][i]}`; }
   net(i) { return Local.as('demo' + i); }
   views(B) { const M = ents(B.D.members), f = r => (M.find(([, m]) => m.role === r) || [])[0]; return ['pro', 'con', 'jury', 'clerk'].map(r => [f(r), SIDE[r]]).filter(x => x[0]); }
   async seed() {
     const N = this.net(0), t = Date.now(), easy = this.m.fmt === 'easy';
-    for (let i = 0; i < this.n; i++) await N.set(`${this.R}/members/demo${i}`, { name: this.name(i), role: isGroup(this.m) ? 'jury' : i < 4 ? 'pro' : i < 8 ? 'con' : i === 8 && !easy ? 'clerk' : 'jury', t: t + i });
-    if (!isGroup(this.m)) for (const [side, b] of [['pro', 0], ['con', 4]]) slotsOf(this.S, side).forEach((s, i) => N.set(`${this.R}/slots/${s.id}`, 'demo' + (b + i % 4)));
+    for (let i = 0; i < this.n; i++) await N.set(`${this.R}/members/demo${i}`, { name: this.name(i), role: isGroup(this.m) ? 'jury' : i < this.tn ? 'pro' : i < this.tn * 2 ? 'con' : i === this.tn * 2 && !easy ? 'clerk' : 'jury', t: t + i });
+    if (!isGroup(this.m)) for (const [side, b] of [['pro', 0], ['con', this.tn]]) slotsOf(this.S, side).forEach((s, i) => N.set(`${this.R}/slots/${s.id}`, 'demo' + (b + i % this.tn)));
     else { let i = 0; for (let r = 0; r < this.m.gs / 2; r++) for (let g = 0; g < this.m.gn; g++) for (const side of ['pro', 'con']) if (i < this.n) await N.set(`${this.R}/slots/${seatKey(g, side, r)}`, 'demo' + i++); }
   }
   stage(s, B) {
@@ -624,18 +627,25 @@ const App = (() => {
       } catch (err) { msg('연결하지 못했어요. 인터넷을 확인하고 다시 눌러 주세요.'); }
     };
   }
-  let pick = { case: 'trolley', fmt: 'easy', obj: 3, way: 'all', gn: 5, gs: 6, gc: CASES.map(c => c.id), judge: 'teacher' };
+  let pick = { case: 'trolley', fmt: 'easy', obj: 3, way: 'all', n: store.get('n', 28), gn: 5, gs: 6, gc: CASES.map(c => c.id), judge: 'teacher' };
+  const even = (n, gn) => 2 * Math.ceil(n / gn / 2), cap = () => Math.max(pick.gs, even(pick.n, pick.gn));
+  // 학생 수나 한 조 인원이 바뀌면 조 수를 다시 맞춰요
+  const fitGroups = () => { pick.gn = Math.max(2, Math.min(7, Math.floor(pick.n / 2), Math.ceil(pick.n / pick.gs))); };
+  const setN = v => { pick.n = Math.max(4, Math.min(40, Math.round(+v) || pick.n)); store.set('n', pick.n); fitGroups(); };
+  fitGroups();
   function setup(demo) {
     shut(); document.body.className = 'setup'; const cs = store.get('custom', null);
     const all = [...CASES, ...(cs ? [customCase(cs)] : [])];
-    const grp = pick.fmt === 'easy' && pick.way === 'group', seg = (a, L, cur) => `<div class="fm2 n${L.length}">${L.map(([v, t, d]) => `<button type="button" class="${String(cur) === String(v) ? 'on' : ''}" data-a="${a}" data-i="${v}" aria-pressed="${String(cur) === String(v)}"><b>${t}</b>${d ? `<span>${d}</span>` : ''}</button>`).join('')}</div>`;
-    const hrs = Math.ceil(pick.gn / 2);
+    const grp = pick.fmt === 'easy' && pick.way === 'group', seg = (a, L, cur) => `<div class="fm2 n${L.length}">${L.map(([v, t, d, no]) => `<button type="button" ${no ? 'disabled' : ''} class="${String(cur) === String(v) ? 'on' : ''}" data-a="${a}" data-i="${v}" aria-pressed="${String(cur) === String(v)}"><b>${t}</b>${d ? `<span>${d}</span>` : ''}</button>`).join('')}</div>`;
+    const hrs = Math.ceil(pick.gn / 2), sz = sizesOf(pick.n, pick.gn), tn = teamOf(pick.n), ck = pick.fmt === 'easy' ? 0 : 1;
+    const plan = grp ? sz.map((x, g) => `${g + 1}조 ${x}명`).join(', ') : `찬성 ${tn}명, 반대 ${tn}명, ${ck ? '속기사 1명, ' : ''}배심원 ${pick.n - tn * 2 - ck}명`;
     root.innerHTML = `<div class="set"><header><h1>${demo ? '체험 재판' : '재판 준비'}</h1>${btn('home', '처음으로')}</header>
 <h2>선생님용 하는 방법</h2>${teachHow}
+<h2>오늘 학생 수</h2><div class="ncount"><div class="nstep"><button type="button" class="b" data-a="nm" aria-label="한 명 줄이기">-</button><label><input id="sn" type="number" inputmode="numeric" min="4" max="40" value="${pick.n}" aria-label="오늘 학생 수">명</label><button type="button" class="b" data-a="np" aria-label="한 명 늘리기">+</button></div><p><b>${plan}</b><br>실제로 들어온 수가 달라도 괜찮아요. [${grp ? '조 자동 편성' : '역할 자동 나누기'}] 버튼을 누르면 들어온 학생끼리 나눠요.</p></div>
 <h2>재판 방식</h2>${seg('fmt', ents(FMT).map(([k, f]) => [k, `${f[0]} <small>${f[1]}</small>`, f[2]]), pick.fmt)}
 ${pick.fmt === 'easy' ? `<h2>누가 변호를 하나요?</h2>${seg('way', [['all', '반 전체가 재판 하나', '찬성 약 30%, 반대 약 30%, 나머지 배심원. 준비까지 2시간'], ['group', '조별로 돌아가며', '한 조가 재판하면 나머지는 모두 배심원. 한 시간에 2조']], pick.way)}` : ''}
 <div class="opts"><div><h2>이의 판정은 누가?</h2>${seg('judge', [['teacher', '선생님', '인정과 기각을 직접 눌러요'], ['jury', '배심원', '투표로 정하고 결과만 확인해요']], pick.judge)}</div><div><h2>팀마다 이의 횟수</h2>${seg('on', [[2, '2번'], [3, '3번'], [5, '5번']], pick.obj)}</div></div>
-${grp ? `<div class="opts"><div><h2>조 수</h2>${seg('gn', [2, 3, 4, 5, 6, 7].map(n => [n, n + '조']), pick.gn)}</div><div><h2>한 조 인원</h2>${seg('gs', [4, 6, 8].map(n => [n, n + '명']), pick.gs)}</div></div><p class="sub c">조별 준비 1시간 + 재판 ${hrs}시간, 모두 <b>${hrs + 1}시간</b>쯤 걸려요. 인원이 모자란 조는 그대로 진행돼요.</p>
+${grp ? `<div class="opts"><div><h2>조 수</h2>${seg('gn', [2, 3, 4, 5, 6, 7].map(n => [n, n + '조', '', n * 2 > pick.n]), pick.gn)}</div><div><h2>한 조 인원</h2>${seg('gs', [4, 6, 8].map(n => [n, n + '명']), pick.gs)}</div></div><p class="sub c">조별 준비 1시간 + 재판 ${hrs}시간, 모두 <b>${hrs + 1}시간</b>쯤 걸려요. 인원이 모자란 조는 그대로 진행돼요.</p>
 <h2>조마다 다룰 사건</h2><div class="gs">${Array.from({ length: pick.gn }, (_, g) => `<div class="g1"><h3>${g + 1}조</h3>${img('bot', {}, all.find(c => c.id === pick.gc[g]).bot, 1.5)}<select data-gc="${g}" aria-label="${g + 1}조 사건">${all.map(c => `<option value="${c.id}" ${pick.gc[g] === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select><p class="gm">${esc(all.find(c => c.id === pick.gc[g]).motion)}</p></div>`).join('')}</div>${demo ? '' : `<div class="row ctr2">${btn('new', cs ? '우리 반 사건 고치기' : '사건 직접 만들기')}</div>`}` : `<h2>어떤 사건을 다룰까요?</h2><div class="cases">${all.map(c => `<button type="button" class="cs ${pick.case === c.id ? 'on' : ''}" data-a="case" data-i="${c.id}" aria-pressed="${pick.case === c.id}">${img('bot', {}, c.bot, 2)}<span class="tag">${esc(c.tag)}</span><b>${esc(c.title)}</b><span class="d">${esc(c.motion)}</span></button>`).join('')}${demo ? '' : `<button type="button" class="cs new" data-a="new"><strong>+</strong><b>${cs ? '우리 반 사건 고치기' : '사건 직접 만들기'}</b><span class="d">원하는 논제와 쟁점으로 재판을 열어요</span></button>`}</div>`}
 <div class="start">${demo ? btn('startdemo', '체험 재판 열기', 'y') : `${btn('startnet', '학생 노트북과 함께', 'y', Fire.ready() ? '' : 'disabled')}${btn('startsolo', '칠판만으로 진행')}`}</div>${!demo && !Fire.ready() ? '<p class="sub c">이 화면은 미리 보기예요. 학생 노트북과 함께하려면 <a href="https://jyc0333-cloud.github.io/ai-court/" target="_blank" rel="noopener">jyc0333-cloud.github.io/ai-court</a>에서 열어 주세요.</p>' : ''}<p class="msg sub c" role="status"></p><div id="hx"></div></div>`; setup.demo = demo;
   }
@@ -644,7 +654,7 @@ ${grp ? `<div class="opts"><div><h2>조 수</h2>${seg('gn', [2, 3, 4, 5, 6, 7].m
     $('#m1').value = s.motion || ''; $('#m2').value = s.title || ''; $('#m3').value = s.name || ''; $('#m4').value = s.desc || ''; $('#m5').value = (s.issues || []).join(', ');
     $('#mk').onsubmit = e => { e.preventDefault(); const is = $('#m5').value.split(',').map(x => x.trim()).filter(Boolean).slice(0, 3); store.set('custom', { motion: $('#m1').value.trim(), title: $('#m2').value.trim(), name: $('#m3').value.trim(), desc: $('#m4').value.trim(), issues: is.length ? is : ['이익', '위험', '책임'] }); pick.case = 'custom'; setup(false); };
   }
-  const meta = net => ({ owner: net.uid, case: pick.case, fmt: pick.fmt, obj: pick.obj, judge: pick.judge, way: pick.fmt === 'easy' ? pick.way : 'all', gn: pick.gn, gs: pick.gs, gc: pick.gc.slice(0, pick.gn).join(','), created: net.now(), live: net.now(), custom: pick.case === 'custom' || pick.gc.includes('custom') ? store.get('custom', null) : null });
+  const meta = net => ({ owner: net.uid, case: pick.case, fmt: pick.fmt, obj: pick.obj, judge: pick.judge, way: pick.fmt === 'easy' ? pick.way : 'all', n: pick.n, gn: pick.gn, gs: cap(), gc: pick.gc.slice(0, pick.gn).join(','), created: net.now(), live: net.now(), custom: pick.case === 'custom' || pick.gc.includes('custom') ? store.get('custom', null) : null });
   const fresh = m => ({ meta: m, st: { i: 0, run: false, dur: 0, left: 0 }, score: { pro: 0, con: 0 }, cnt: { pro: 0, con: 0 } });
   function board(net, code, opt) { shut(); scrollTo(0, 0); document.body.className = 'bd'; view = new Board(root, net, code, Object.assign({ exit: async () => { await net.set('rooms/' + code, null); Local.forget('aicourt-solo'); store.set('room', null); if (Snd.music) Snd.bgm(); home(); } }, opt)); }
   async function start(kind) {
@@ -664,9 +674,9 @@ ${grp ? `<div class="opts"><div><h2>조 수</h2>${seg('gn', [2, 3, 4, 5, 6, 7].m
   }
   root.addEventListener('click', e => {
     if (view) return; const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const i = b.dataset.i;
-    ({ join: () => joinBox(), teach, demo: () => setup(true), home, new: maker, mx: () => $('#hx').innerHTML = '', case: () => { pick.case = i; reset(); }, fmt: () => { pick.fmt = i; reset(); }, way: () => { pick.way = i; reset(); }, judge: () => { pick.judge = i; reset(); }, gn: () => { pick.gn = +i; reset(); }, gs: () => { pick.gs = +i; reset(); }, on: () => { pick.obj = +i; reset(); }, startdemo: () => start('demo'), startsolo: () => start('solo'), startnet: () => start('net') }[b.dataset.a] || (() => { }))();
+    ({ join: () => joinBox(), teach, demo: () => setup(true), home, new: maker, mx: () => $('#hx').innerHTML = '', case: () => { pick.case = i; reset(); }, fmt: () => { pick.fmt = i; reset(); }, way: () => { pick.way = i; reset(); }, judge: () => { pick.judge = i; reset(); }, nm: () => { setN(pick.n - 1); reset(); }, np: () => { setN(pick.n + 1); reset(); }, gn: () => { pick.gn = +i; pick.gs = even(pick.n, pick.gn); reset(); }, gs: () => { pick.gs = +i; fitGroups(); reset(); }, on: () => { pick.obj = +i; reset(); }, startdemo: () => start('demo'), startsolo: () => start('solo'), startnet: () => start('net') }[b.dataset.a] || (() => { }))();
   });
-  root.addEventListener('change', e => { const g = e.target.dataset.gc; if (view || g == null) return; pick.gc[+g] = e.target.value; reset(); });
+  root.addEventListener('change', e => { if (!view && e.target.id === 'sn') { setN(e.target.value); return reset(); } const g = e.target.dataset.gc; if (view || g == null) return; pick.gc[+g] = e.target.value; reset(); });
   const reset = () => { const y = scrollY; setup(setup.demo); scrollTo(0, y); };
   home();
   // 링크 모음에서 바로 여는 주소: #teacher, #demo
