@@ -134,6 +134,8 @@ class Board {
     if (o && o.id !== this.seen.obj) { this.seen.obj = o.id; if (D.st.run) this.net.update(this.R + '/st', { run: false, left: this.left(), end: null, held: true }); this.cutin(o); }
     if (!o && $('#cut', this.root).firstChild) $('#cut', this.root).innerHTML = '';
     const q = D.cue; if (q && q.id !== this.seen.cue) { const first = this.seen.cue === undefined && !this.ready; this.seen.cue = q.id; if (!first) this.showEv(q); } if (!q) this.seen.cue = this.seen.cue || 0;
+    const talk = ents(D.log).filter(([, l]) => ['q', 'a', 'n', 'jq'].includes(l.k)), last = talk[talk.length - 1];
+    if (this.ready && last && last[0] !== this.seen.log) Snd.babble(last[1].side || 'jury', Math.min(12, Math.max(4, Math.round((last[1].text || '').length / 2.5)))); this.seen.log = last ? last[0] : 0;
     this.ready = 1;
     if (D.st.i !== this.lastI) { this.lastI = D.st.i; }
   }
@@ -158,6 +160,7 @@ class Board {
     await this.net.update(this.R, { obj: null, cue: null, st: { i, dur, run: !!dur, end: dur ? now + dur + 1500 : null, left: dur } });
     this.busy = 0; scrollTo(0, 0);
     if (s.k === 'verdict') this.reveal(); else if (s.k === 'intro' || s.k === 'judge') { this.gavel = performance.now() - this.t0; Snd.gavel(); } else Snd.step();
+    if (s.k === 'sp') setTimeout(() => this.alive && this.st.id === s.id && Snd.babble(s.side, 9), 450);
     if (s.k !== 'intro' && s.k !== 'lobby') this.banner(s.t);
     if (this.opt.demo) this.opt.demo.stage(s, this);
   }
@@ -242,7 +245,7 @@ class Board {
     if (s.k === 'intro') {
       const [w, t] = this.c.story[this.line], nm = { judge: '재판장 땅땅봇', clerk: '서기 햄서기', bot: `피고 ${this.c.name}`, pro: '찬성 측 멍변', con: '반대 측 토변' }[w];
       patch(el, `<div class="dlg ${w}"><div class="pt">${img(w, {}, this.c.bot, 2, w === 'con')}</div><div class="tx"><b class="nm">${esc(nm)}</b><p id="ty"></p></div></div>`);
-      if (this.typed !== s.id + this.line) { this.typed = s.id + this.line; this.type(t); } return;
+      if (this.typed !== s.id + this.line) { this.typed = s.id + this.line; this.type(t, w); } return;
     }
     if (s.k === 'sp') {
       const b = (D.shown && D.shown[s.id]) || {}, e = b.ev ? String(b.ev).split(',').map(i => this.c.ev[i]).filter(Boolean) : [];
@@ -257,9 +260,9 @@ class Board {
     }
     patch(el, h);
   }
-  type(t) {
+  type(t, w) {
     const run = ++this.tn || (this.tn = 1); let i = 0; this.typing = true; this.skip = 0;
-    const f = () => { const p = $('#ty', this.root); if (!p || run !== this.tn || !this.alive) return; i = this.skip ? t.length : i + 1; p.textContent = t.slice(0, i); if (i % 3 === 1) Snd.blip(); if (i < t.length) setTimeout(f, 34); else this.typing = false; }; f();
+    const f = () => { const p = $('#ty', this.root); if (!p || run !== this.tn || !this.alive) return; i = this.skip ? t.length : i + 1; p.textContent = t.slice(0, i); if (i % 3 === 1 && /[^\s.,!?…"']/.test(t[i - 1] || ' ')) Snd.voice(w); if (i < t.length) setTimeout(f, 34); else this.typing = false; }; f();
   }
   steppers(k, a, b) { return `<div class="hands"><span>손들기로 세기</span>${[['a', a], ['b', b]].map(([v, t]) => `<span class="st"><button type="button" data-a="hand" data-k="${k}" data-v="${v}" data-n="-1" aria-label="${esc(t)} 한 명 빼기">−</button><em>${esc(t)}</em><button type="button" data-a="hand" data-k="${k}" data-v="${v}" data-n="1" aria-label="${esc(t)} 한 명 더하기">+</button></span>`).join('')}</div>`; }
   bars(t, a, b, show) {
