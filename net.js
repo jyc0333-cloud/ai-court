@@ -107,9 +107,19 @@ const Snd = (() => {
     g.connect(out); for (const x of [o, o2]) { x.start(t); x.stop(t + 1.15); }
     const n = Math.floor(a.sampleRate * .11), b = a.createBuffer(1, n, a.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.sin(Math.PI * i / n); const s = a.createBufferSource(), h = a.createBiquadFilter(), w = a.createGain(); h.type = 'highpass'; h.frequency.value = 4200; w.gain.value = .5; s.buffer = b; s.connect(h).connect(w).connect(out); s.start(t + .535);
   }
-  function shout(side) {
-    const v = koVoice(); if (!v) return yell(side);
-    try { let ok = 0; const u = new SpeechSynthesisUtterance('이의 있음!'); u.voice = v; u.lang = v.lang; u.volume = 1; u.rate = 1.1; u.pitch = side === 'con' ? 1.5 : .95; u.onstart = () => ok = 1; u.onerror = e => { if (!ok && !['canceled', 'interrupted'].includes(e.error)) { ok = 1; yell(side); } }; if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); out.last = u; speechSynthesis.speak(u); setTimeout(() => { if (!ok) { ok = 1; speechSynthesis.cancel(); yell(side); } }, 700); } catch (e) { yell(side); }
+  // 목소리는 처음 쓸 때 늦게 나와요. 소리 없이 한 번 말하게 해서 미리 깨워 둬요
+  function ready() { const v = koVoice(); if (!v || speechSynthesis.speaking || speechSynthesis.pending) return; try { const u = new SpeechSynthesisUtterance('아'); u.voice = v; u.lang = v.lang; u.volume = 0; u.rate = 2; out.warm = u; speechSynthesis.speak(u); } catch (e) { } }
+  addEventListener('pointerdown', () => setTimeout(ready, 300), { once: true });
+  // 다 외치면 done을 불러요
+  function shout(side, done) {
+    let st = 0; const end = () => { if (st < 2) { st = 2; done(); } }, own = () => { if (st) return; st = 1; yell(side); setTimeout(end, 1180); };
+    const v = koVoice(); if (!v) return own();
+    try {
+      const u = new SpeechSynthesisUtterance('이의 있음!'); u.voice = v; u.lang = v.lang; u.volume = 1; u.rate = 1.15; u.pitch = side === 'con' ? 1.5 : .95;
+      u.onstart = () => { if (!st) { st = 1; setTimeout(end, 2200); } }; u.onend = () => { if (st === 1) end(); }; u.onerror = own; out.last = u;
+      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); speechSynthesis.speak(u);
+      setTimeout(() => { if (!st) { own(); speechSynthesis.cancel(); } }, 1500);
+    } catch (e) { own(); }
   }
   /* 말소리: '먀' 한 음절. 콧소리 ㅁ에서 시작해 ㅑ로 미끄러지게 두 울림(포먼트)을 움직여요 */
   const VOICE = { pro: [330, 1], con: [450, 1.16], clerk: [560, 1.28], judge: [235, .95], bot: [390, 1.1], jury: [500, 1.2] };
@@ -130,8 +140,8 @@ const Snd = (() => {
     objection(side) {
       // 쾅! 하고 부딪힌 뒤 바로 외치고, 외침이 끝나면 빰- 하고 울려요
       noise(0, .34, .9, 4200); tone(190, 0, .34, 'triangle', .55, 48); tone(1400, 0, .07, 'sawtooth', .16, 320);
-      setTimeout(() => on && shout(side), 110);
-      [[196, .09], [294, .07], [392, .08], [466, .06], [587, .06]].forEach(([f, v]) => { tone(f, 1.3, .12, 'sawtooth', v); tone(f * 1.122, 1.45, .8, 'sawtooth', v); }); noise(1.3, .1, .4, 3000); noise(1.45, .4, .6, 5200); tone(98, 1.45, .5, 'triangle', .4, 65);
+      const sting = () => { if (!on) return; [[196, .09], [294, .07], [392, .08], [466, .06], [587, .06]].forEach(([f, v]) => { tone(f, 0, .12, 'sawtooth', v); tone(f * 1.122, .15, .8, 'sawtooth', v); }); noise(0, .1, .4, 3000); noise(.15, .4, .6, 5200); tone(98, .15, .5, 'triangle', .4, 65); };
+      setTimeout(() => on && shout(side, sting), 60);
     },
     evidence() { [392, 523, 659, 1047].forEach((f, i) => tone(f, i * .07, .22, 'square', .05)); },
     ok() { tone(660, 0, .1); tone(990, .09, .2); }, no() { tone(300, 0, .16, 'square', .06, 200); tone(200, .15, .25, 'square', .06, 120); },
@@ -144,6 +154,6 @@ const Snd = (() => {
   function loop() { const go = () => { mel.forEach((f, i) => f && tone(f, i * .25, .2, 'triangle', .011)); bass.forEach((f, i) => { tone(f, i, .4, 'triangle', .025); tone(f * 1.5, i + .5, .3, 'triangle', .015); }); }; go(); bgm = setInterval(go, 4000); }
   const out = { get on() { return on; }, toggle() { on = !on; return on; }, get music() { return !!bgm; }, bgm() { if (bgm) { clearInterval(bgm); bgm = null; } else loop(); return !!bgm; } };
   for (const k in S) out[k] = (...v) => { if (on) S[k](...v); };
-  out.mya = mya;
+  out.mya = mya; out.ready = ready;
   return out;
 })();

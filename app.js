@@ -325,6 +325,7 @@ class Board {
     if (s.k === 'verdict') this.reveal(); else if (s.k === 'intro' || s.k === 'judge') { this.gavel = performance.now() - this.t0; Snd.gavel(); } else Snd.step();
     if (s.k === 'sp') setTimeout(() => this.alive && this.st.id === s.id && Snd.babble(s.side, 9), 450);
     if (s.g != null && s.k === 'intro') this.banner(`${s.g + 1}조 재판을 시작합니다`); else if (s.k !== 'intro' && s.k !== 'lobby') this.banner(s.t);
+    if (['sp', 'cx', 'free', 'jq'].includes(s.k)) Snd.ready();
     if (this.opt.demo) this.opt.demo.stage(s, this);
   }
   reveal() {
