@@ -398,7 +398,7 @@ class Board {
       const L = ents(D.refl); h = `<div class="card ref"><h2>"나는 인공지능을 만들거나 쓸 때 ○○을 지키겠다."</h2><div class="notes" data-sc>${L.map(([u, t], i) => `<p class="n${i % 5}">${esc(t)}</p>`).join('') || `<div class="prn">${PRINCIPLES.map(p => `<p><b>${p[0]}</b>${p[1]}</p>`).join('')}</div>`}</div><small>${PRINCIPLE_SRC}</small></div>`;
     }
     if (['sp', 'cx', 'free', 'jq'].includes(s.k)) {
-      const L = ents(D.log).map(x => x[1]).filter(l => l.k !== 'jq' || l.st === 'jq').slice(-40).reverse();
+      const L = ents(D.log).map(x => x[1]).filter(l => l.k !== 'jq' || l.st === 'jq').filter(l => !this.P || String(l.st).startsWith(this.P)).slice(-40).reverse();
       const jq = s.k === 'jq' ? ents(D.log).map(x => x[1]).filter(l => l.k === 'jq') : [];
       h = `<div class="rail" data-sc><h3>${s.k === 'jq' && jq.length ? '배심원 질문' : '법정 기록'}</h3>${(s.k === 'jq' && jq.length ? jq : L).map(l => `<p class="lg ${l.side || 'jury'}"><em>${{ q: '질문', a: '답변', n: '발언', obj: '이의 ' + (l.ok ? '인정' : '기각'), ev: '증거', jq: '질문', star: '칭찬' }[l.k]}</em>${l.name ? `<b>${esc(l.name)}</b> ` : ''}${esc(l.type && l.k === 'obj' ? l.type + (l.text ? ': ' : '') : '')}${esc(l.text)}</p>`).join('') || '<p class="none">이의, 증거, 질문과 답이 여기에 쌓여요.</p>'}</div>`;
     }
