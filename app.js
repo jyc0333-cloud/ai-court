@@ -8,6 +8,29 @@ const HOSTED = /claude/.test(location.hostname) || !!window.claude; // 아티팩
 const store = { get(k, d) { try { const v = localStorage.getItem('aicourt-' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('aicourt-' + k, JSON.stringify(v)); } catch (e) { } } };
 
 /* ---------- 재판 순서 ---------- */
+/* 쉬운 재판: 주장 네 번, 자유 공방, 투표, 판결. g가 있으면 조별 재판에서 그 조의 순서예요 */
+function easyOf(c, g) {
+  const L = [], P = g == null ? '' : 'g' + g, one = o => L.push(g == null ? o : Object.assign(o, { g })), sp = (side, id, t) => one({ id: P + side + id, t: `${SIDE[side]} ${t}`, short: t, k: 'sp', side, m: 1, type: 'con' });
+  one({ id: P + 'intro', t: '사건 개요', k: 'intro' });
+  if (g == null) { if (c.warm[0]) one({ id: 'w0', t: '몸풀기 딜레마', k: 'warm', q: 0, m: .75 }); }
+  one({ id: P + 'pre', t: '첫 번째 투표', k: 'vote', m: .5 });
+  one(g == null ? { id: 'prep', t: '변론 준비', k: 'prep', m: 10 } : { id: P + 'huddle', t: '마지막 준비', k: 'huddle', m: 1.5 });
+  sp('pro', 's1', '첫 번째 주장'); sp('con', 's1', '첫 번째 주장'); sp('pro', 's2', '두 번째 주장'); sp('con', 's2', '두 번째 주장');
+  one({ id: P + 'free', t: '자유 공방', k: 'free', m: 4 });
+  one({ id: P + 'judge', t: '배심원 투표', k: 'judge', m: 1.5 }); one({ id: P + 'verdict', t: '판결 선고', k: 'verdict' });
+  return L;
+}
+const isGroup = m => m.way === 'group';
+const groupCase = (m, g) => { const id = String(m.gc || '').split(',')[g || 0]; return id === 'custom' && m.custom ? customCase(m.custom) : CASES.find(c => c.id === id) || CASES[0]; };
+function stagesFor(m) {
+  const end = { id: 'refl', t: '나의 AI 윤리 원칙', k: 'refl', m: 2 };
+  if (isGroup(m)) return [{ id: 'lobby', t: '입장', k: 'lobby' }, { id: 'gprep', t: '조별 변론 준비', k: 'prep', m: 20, all: 1 }, ...Array.from({ length: m.gn }, (_, g) => easyOf(groupCase(m, g), g)).flat(), end];
+  if (m.fmt === 'easy') return [{ id: 'lobby', t: '입장', k: 'lobby' }, ...easyOf(caseOf(m)), end];
+  return stagesOf(m.fmt, caseOf(m));
+}
+/* 조 자리: slots/seat_조_편_번호 = 학생 */
+const seatKey = (g, side, i) => `seat_${g}_${side}_${i}`, seatOf = (D, u) => { for (const [k, v] of ents(D.slots)) if (v === u && k.startsWith('seat_')) { const [, g, side] = k.split('_'); return { k, g: +g, side }; } return null; };
+const seated = (D, g, side) => ents(D.slots).filter(([k, u]) => k.startsWith(`seat_${g}_${side}_`) && D.members && D.members[u]).sort().map(([, u]) => u);
 function stagesOf(fmt, c) {
   const L = [{ id: 'lobby', t: '입장', k: 'lobby' }, { id: 'intro', t: '사건 개요', k: 'intro' }];
   c.warm.forEach((w, i) => L.push({ id: 'w' + i, t: '몸풀기 딜레마 ' + (i + 1), k: 'warm', q: i, m: .75 }));
@@ -36,8 +59,8 @@ function stagesOf(fmt, c) {
   L.push({ id: 'judge', t: '배심원 평의', k: 'judge', m: 2 }, { id: 'verdict', t: '판결 선고', k: 'verdict' }, { id: 'refl', t: '나의 AI 윤리 원칙', k: 'refl', m: 2 });
   return L;
 }
-const FMT = { quick: ['한 차시 재판', '45분', '팀마다 발언 4칸과 자유 공방'], full: ['정식 재판', '2차시', '반대신문식 토론 12단계, 팀마다 발언 6칸'] };
-const slotsOf = (S, side) => S.filter(s => s.side === side && (s.k === 'sp' || s.k === 'cx'));
+const FMT = { easy: ['쉬운 재판', '처음이라면 추천', '주장 말하기, 자유 공방, 투표, 판결만 해요'], quick: ['한 차시 재판', '45분', '팀마다 발언 4칸과 자유 공방'], full: ['정식 재판', '2차시', '반대신문식 토론 12단계, 팀마다 발언 6칸'] };
+const slotsOf = (S, side, g) => S.filter(s => s.side === side && s.g === (g == null ? undefined : g) && (s.k === 'sp' || s.k === 'cx'));
 const caseOf = meta => meta.custom ? customCase(meta.custom) : CASES.find(c => c.id === meta.case) || CASES[0];
 function customCase(x) {
   return { id: 'custom', name: x.name || '새봇', job: x.job || '인공지능', bot: { s: 'scroll', c: '#a9dcc3' }, tag: '우리 반 사건', title: x.title || '우리 반이 만든 사건', motion: x.motion,
@@ -45,13 +68,13 @@ function customCase(x) {
     warm: [], issues: x.issues.map(s => [s, `${s}: 어느 쪽이 더 설득력 있었나요?`]), ev: [], pro: [], con: [], qPro: [], qCon: [], custom: 1 };
 }
 const tally = (D, key) => { const v = vals(D.votes && D.votes[key]), h = (D.pub && D.pub.hand && D.pub.hand[key]) || {}; return { a: v.filter(x => x === 'a').length + (h.a || 0), b: v.filter(x => x === 'b').length + (h.b || 0), n: v.length }; };
-const issueTally = (D, i) => { const v = vals(D.judge).map(x => x && x['i' + i]), h = (D.pub && D.pub.hand && D.pub.hand['i' + i]) || {}; return { a: v.filter(x => x === 'pro').length + (h.a || 0), b: v.filter(x => x === 'con').length + (h.b || 0) }; };
-function verdictOf(D, c) {
-  const iss = c.issues.map((x, i) => { const t = issueTally(D, i); return { n: x[0], a: t.a, b: t.b, w: t.a > t.b ? 'pro' : t.b > t.a ? 'con' : 'tie' }; });
+const issueTally = (D, i, P = '') => { const v = vals(D.judge).map(x => x && x[P + 'i' + i]), h = (D.pub && D.pub.hand && D.pub.hand[P + 'i' + i]) || {}; return { a: v.filter(x => x === 'pro').length + (h.a || 0), b: v.filter(x => x === 'con').length + (h.b || 0) }; };
+function verdictOf(D, c, P = '') {
+  const iss = c.issues.map((x, i) => { const t = issueTally(D, i, P); return { n: x[0], a: t.a, b: t.b, w: t.a > t.b ? 'pro' : t.b > t.a ? 'con' : 'tie' }; });
   const wp = iss.filter(x => x.w === 'pro').length, wc = iss.filter(x => x.w === 'con').length, sc = Object.assign({ pro: 0, con: 0 }, D.score);
   const w = wp !== wc ? (wp > wc ? 'pro' : 'con') : sc.pro !== sc.con ? (sc.pro > sc.con ? 'pro' : 'con') : 'tie';
-  const pre = tally(D, 'pre'), post = tally(D, 'post');
-  let moved = 0, both = 0; for (const [u, v] of ents(D.votes && D.votes.pre)) { const p = D.votes.post && D.votes.post[u]; if (p) { both++; if (p !== v) moved++; } }
+  const pre = tally(D, P + 'pre'), post = tally(D, P + 'post'), V = D.votes || {};
+  let moved = 0, both = 0; for (const [u, v] of ents(V[P + 'pre'])) { const p = V[P + 'post'] && V[P + 'post'][u]; if (p) { both++; if (p !== v) moved++; } }
   return { iss, wp, wc, w, by: wp !== wc ? 'issue' : w === 'tie' ? 'tie' : 'score', pro: sc.pro, con: sc.con, pre: [pre.a, pre.b], post: [post.a, post.b], moved, both, t: Date.now() };
 }
 
@@ -87,6 +110,31 @@ const rulesHTML = () => `<ol class="rules">
 <li><b>속기사</b>는 질문과 답을 짧게 적어 법정 기록을 남겨요.</li>
 <li>사람이 아니라 <b>의견</b>에 이의를 제기해요. 끼어들지 않고, 놀리지 않아요.</li></ol>`;
 
+/* 역할마다 하는 방법 (그림 3장) */
+const HOW = {
+  team: [['준비해요', '주장, 이유, 증거품을 한 문장씩 써요. 막히면 힌트를 눌러요.', { blink: 1 }], ['말해요', '내 차례가 되면 화면에 뜬 내 글을 보고 읽어요.', { open: 1 }], ['이의 있음!', '상대 말에 근거가 없거나 사실과 다르면 눌러요.', { point: 1, angry: 1, open: 1 }]],
+  jury: [['들어요', '내 생각은 잠깐 접어 두고 두 팀의 말을 끝까지 들어요.', {}], ['골라요', '더 설득력 있었던 쪽을 쟁점마다 하나씩 눌러요.', { blink: 1 }], ['판결해요', '우리가 고른 결과가 칠판에 판결로 나와요.', { open: 1 }]],
+  clerk: [['들어요', '질문과 답에서 중요한 말을 찾아요.', {}], ['적어요', '말한 그대로가 아니라 한 문장으로 줄여요.', { blink: 1 }], ['올려요', '버튼을 누르면 칠판에 바로 떠요.', { open: 1 }]],
+};
+const howCards = role => `<div class="how">${(HOW[role] || HOW.team).map(([t, d, m], i) => `<div>${m.point ? `<img class="px pt" alt="" src="${SP.url(role, m)}">` : img(role === 'jury' ? 'judge' : role, m, null, 1.5)}<b>${i + 1}. ${t}</b><span>${d}</span></div>`).join('')}</div>`;
+/* 학생 화면 맨 위의 '지금 할 일' 한 줄 */
+function nowLine(s, role, my, ans) {
+  const t = role === 'pro' || role === 'con';
+  if (my) return s.k === 'cx' ? '지금 내 차례! 상대에게 질문하세요.' : '지금 내 차례! 아래 글을 보고 말하세요.';
+  if (ans) return '상대 질문에 짧게 답하세요.';
+  return { lobby: '역할을 고르고 기다려요.', intro: '칠판을 보며 사건을 들어요.', warm: '하나만 골라 누르세요.', vote: '찬성과 반대 중 지금 내 생각을 누르세요.', prep: t ? '아래 칸에 주장과 이유를 쓰세요.' : '쟁점을 읽어 두세요.', huddle: t ? '말할 내용을 마지막으로 고치세요.' : '곧 시작해요. 쟁점을 읽어 두세요.', sp: t && s.side !== role ? '잘 듣고, 문제가 있으면 이의를 제기하세요.' : role === 'clerk' ? '중요한 말을 적으세요.' : '발언을 잘 들으세요.', cx: role === 'clerk' ? '질문과 답을 적으세요.' : '질문과 답을 잘 들으세요.', free: t ? '손을 들고 말하세요.' : role === 'clerk' ? '중요한 말을 적으세요.' : '두 팀의 말을 잘 들으세요.', jq: role === 'jury' ? '궁금한 것을 물어보세요.' : t ? '배심원 질문에 답하세요.' : '질문과 답을 적으세요.', judge: role === 'jury' ? '쟁점마다 더 설득력 있던 쪽을 고르고, 내 생각도 투표하세요.' : '변론을 듣고 난 지금의 내 생각을 투표하세요.', verdict: '칠판에서 판결을 확인하세요.', refl: '나의 다짐을 한 줄 쓰고 칠판에 붙이세요.' }[s.k];
+}
+/* 선생님 진행 도우미: [이렇게 말해요, 이걸 눌러요] */
+function helpLine(s, D, grp) {
+  const j = D.meta.judge === 'jury', oj = j ? '이의가 나오면 배심원이 투표해요. 결과만 확인하세요.' : '이의가 나오면 이유가 말이 될 때만 인정하세요. 애매하면 기각해도 돼요.';
+  return { lobby: ['칠판의 주소로 들어와서 입장 번호와 번호, 이름을 쓰세요.', grp ? '다 들어오면 [조 자동 편성], 그다음 [준비 시작]' : '다 들어오면 [역할 자동 나누기], 그다음 [재판 시작]'],
+    intro: ['어떤 사건인지 같이 읽어 봅시다.', '한 줄 읽을 때마다 [다음]'], warm: ['정답은 없어요. 내 생각대로 하나만 누르세요.', '다 고르면 [결과 공개], 한두 명에게 이유를 묻고 [다음]'], vote: ['토론을 듣기 전 지금 생각을 투표하세요.', '투표가 모이면 바로 [다음]. 결과는 나중에 보여 주는 게 더 재미있어요'],
+    prep: ['주장 한 문장, 이유 한 문장, 증거품 하나면 충분해요.', (grp ? '초록색이 아닌 학생만' : "'준비됨'이 안 뜬 학생만") + " 도와주세요. 일찍 끝나면 " + (grp ? '[1조 재판 시작]. 수업이 끝났으면 창을 닫아도 다음 시간에 이어져요' : '[다음]')], huddle: ['말할 사람은 내 글을 한 번 소리 내어 읽어 보세요.', '시간이 끝나면 [다음]'],
+    sp: [`${SIDE[s.side]} 측, 시작하세요. 다른 사람은 끝까지 들어 줍니다.`, '말이 끝나면 [다음]. ' + oj], cx: ['짧게 묻고, 짧게 답하세요.', '끝나면 [다음]. ' + oj], free: ['찬성과 반대가 번갈아 한 명씩 말합니다.', '조용하면 [메뉴 → 예시 변론]에서 하나를 읽어 주세요. ' + oj], jq: ['배심원, 궁금한 것을 물어보세요.', '질문을 읽어 주고 답할 사람을 정한 뒤 [다음]'],
+    judge: ['내 생각이 아니라, 누가 더 잘 설득했는지 고르세요.', '투표가 다 모이면 [다음]. 승패는 앱이 계산해요'], verdict: ['판결이 나왔습니다. 두 팀 모두에게 박수!', grp ? '[다음]을 누르면 다음 조로 넘어가요. 수업이 끝났으면 그냥 창을 닫아도 이어서 할 수 있어요' : '생각이 바뀐 학생에게 이유를 묻고 [다음]'], refl: ['오늘 느낀 점을 한 줄로 남겨 주세요.', '[판결문 저장]과 [메뉴 → 학생 기록]을 눌러 저장하세요'] }[s.k] || ['', ''];
+}
+const teachHow = `<div class="how t4">${[['judge', '고르기', '사건과 재판 방식을 골라요. 처음이면 쉬운 재판이 좋아요.'], ['clerk', '모으기', '칠판에 뜬 주소와 입장 번호를 보여 주고, 다 들어오면 자동으로 나눠요.'], ['pro', '넘기기', '순서가 끝나면 [다음]만 눌러요. 할 말과 누를 버튼은 진행 도우미가 알려 줘요.'], ['con', '판결 보기', '승패는 배심원 투표로 앱이 정해요. 선생님은 누가 맞는지 평가하지 않아도 돼요.']].map(([w, t, d], i) => `<div>${img(w, {}, null, 1.5)}<b>${i + 1}. ${t}</b><span>${d}</span></div>`).join('')}</div>`;
+
 /* =====================================================================
    칠판(재판장) 화면
    ===================================================================== */
@@ -95,13 +143,14 @@ class Board {
     Object.assign(this, { root, net, code, opt, R: 'rooms/' + code, D: null, line: 0, off: [], alive: true, seen: {}, say: null, gavel: 0, evi: null, warned: 0 });
     root.innerHTML = `<div class="board"><header class="hud"><div class="team pro" id="hP"></div><div class="mid"><div class="mt"><span id="hS"></span><strong id="hT"></strong></div><div class="gauge" id="hG"></div></div><div class="team con" id="hC"></div></header>
 <main><section class="court"><canvas class="scene px" width="320" height="180" role="img" aria-label="도트로 그린 법정"></canvas><div class="toast2" id="ban" role="status"></div><div id="evi"></div><div id="dlg"></div></section><div id="pan"></div></main>
-<nav class="bar" id="bar"></nav><div id="cut"></div><div id="sheet"></div></div>`;
+<div id="help"></div><nav class="bar" id="bar"></nav><div id="cut"></div><div id="sheet"></div></div>`;
     this.cv = $('.scene', root).getContext('2d'); this.t0 = performance.now();
     this.click = e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) this.act(b.dataset.a, b.dataset, b); else if (e.target.classList.contains('veil')) this.sheet(''); };
     root.addEventListener('click', this.click);
+    root.onchange = async e => { const u = e.target.dataset.seat; if (!u) return; await this.seat(u, e.target.value); this.banner('조를 바꿨어요'); };
     this.key = e => { if (/INPUT|TEXTAREA/.test(e.target.tagName) || !this.alive || $('.phone')) return; if (e.key === 'Escape') this.sheet(''); else if (e.target.tagName !== 'BUTTON' && e.key === ' ') { e.preventDefault(); this.act('run'); } else if (e.key === 'ArrowRight') this.act('next'); else if (e.key === 'ArrowLeft') this.act('prev'); };
     addEventListener('keydown', this.key);
-    this.off.push(net.on(this.R, d => { if (!d || !d.meta) return; const first = !this.D; this.D = d; if (first) { this.c = caseOf(d.meta); this.S = stagesOf(d.meta.fmt, this.c); this.lastI = d.st.i; } this.watch(); this.render(); }));
+    this.off.push(net.on(this.R, d => { if (!d || !d.meta) return; const first = !this.D; this.D = d; if (first) { this.S = stagesFor(d.meta); this.lastI = d.st.i; this.help = store.get('help', true); } this.watch(); this.render(); }));
     // 칠판이 열려 있는 동안에만 학생들이 기록을 볼 수 있어요 (rules.json의 meta/live)
     this.beat = () => net.set(this.R + '/meta/live', net.now()); if (!net.local) { this.beat(); this.hb = setInterval(this.beat, 600000); }
     this.iv = setInterval(() => this.tick(), 200);
@@ -109,6 +158,10 @@ class Board {
   }
   close() { this.alive = false; clearInterval(this.iv); clearInterval(this.hb); clearTimeout(this.vt); this.off.forEach(f => f()); removeEventListener('keydown', this.key); this.root.removeEventListener('click', this.click); this.root.innerHTML = ''; }
   get st() { return this.S[this.D.st.i]; }
+  get grp() { return isGroup(this.D.meta); }
+  get c() { return this.grp ? groupCase(this.D.meta, this.st.g) : this.c0 || (this.c0 = caseOf(this.D.meta)); }
+  get P() { return this.st.g == null ? '' : 'g' + this.st.g; }
+  get byJury() { return this.D.meta.judge === 'jury'; }
   left() { const s = this.D.st; return s.dur ? Math.min(s.dur, s.run ? s.end - this.net.now() : s.left) : 0; }
   mem(side) { return ents(this.D.members).filter(([, m]) => m.role === side).sort((a, b) => a[1].t - b[1].t); }
   owner(slot) { const u = this.D.slots && this.D.slots[slot]; return u && this.D.members && this.D.members[u] ? this.D.members[u].name : ''; }
@@ -119,7 +172,7 @@ class Board {
     SP.scene(C, { t, talk, angry: s.k === 'sp' || s.k === 'cx' ? s.side : null, bot: this.c.bot, gavel: this.gavel, mark, jurors: this.D.members ? this.mem('jury').length : 9 });
   }
   tick() {
-    if (!this.D) return; const s = this.st, l = this.left(), e = $('#hT', this.root); if (!e) return;
+    if (!this.D) return; if (this.D.obj) this.why(this.D.obj); const s = this.st, l = this.left(), e = $('#hT', this.root); if (!e) return;
     e.textContent = s.m ? mmss(l) : ''; e.classList.toggle('hot', !!s.m && l <= 30000 && s.m >= 1);
     if (s.m && this.D.st.run) {
       if (s.m >= 1 && l <= 30000 && l > 28000 && this.warned !== s.id + 30) { this.warned = s.id + 30; this.banner('30초 남았어요', 'warn'); Snd.warn(); }
@@ -128,9 +181,19 @@ class Board {
     }
   }
   banner(t, c = '') { const b = $('#ban', this.root); b.textContent = t; b.className = 'toast2 on ' + c; clearTimeout(this.bt); this.bt = setTimeout(() => b.classList.remove('on'), 2600); }
+  // 조별 재판: 지금 재판하는 조만 변호인, 나머지는 배심원이 되게 맞춰요
+  sync() {
+    const D = this.D, N = this.net; if (!D.members) return;
+    // 같은 번호와 이름으로 다시 들어오면 자리를 이어 줘요
+    const by = {}; for (const [u, m] of ents(D.members)) (by[m.name] = by[m.name] || []).push([u, m]);
+    for (const L of Object.values(by)) if (L.length > 1) { L.sort((a, b) => a[1].t - b[1].t); const [old, om] = L[0], nu = L[L.length - 1][0], up = {}; for (const [k, v] of ents(D.slots)) if (v === old) up['slots/' + k] = nu; up['members/' + nu + '/role'] = om.role; up['members/' + old] = null; N.update(this.R, up); return; }
+    if (!this.grp) return; const g = this.st.g, up = {};
+    for (const [u, m] of ents(D.members)) { const t = seatOf(D, u), want = t && (g == null || t.g === g) ? t.side : 'jury'; if (m.role !== want) up[`members/${u}/role`] = want; }
+    if (Object.keys(up).length) N.update(this.R, up);
+  }
   // 학생이 보낸 이의·증거에 반응해요
   watch() {
-    const D = this.D, o = D.obj;
+    this.sync(); const D = this.D, o = D.obj; if (o && this.seen.obj === o.id) this.why(o);
     if (o && o.id !== this.seen.obj) { this.seen.obj = o.id; if (D.st.run) this.net.update(this.R + '/st', { run: false, left: this.left(), end: null, held: true }); this.cutin(o); }
     if (!o && $('#cut', this.root).firstChild) $('#cut', this.root).innerHTML = '';
     const q = D.cue; if (q && q.id !== this.seen.cue) { const first = this.seen.cue === undefined && !this.ready; this.seen.cue = q.id; if (!first) this.showEv(q); } if (!q) this.seen.cue = this.seen.cue || 0;
@@ -140,10 +203,19 @@ class Board {
     if (D.st.i !== this.lastI) { this.lastI = D.st.i; }
   }
   cutin(o) {
-    Snd.objection();
-    $('#cut', this.root).innerHTML = `<div class="cut ${o.side}" role="dialog" aria-label="이의 제기"><div class="rays"></div><div class="who">${img(o.side, { angry: 1, open: 1, point: 1 }, null, 1)}</div><div class="shout">이의 있음!</div>
-<div class="why"><p><b>${esc(SIDE[o.side])} 측${o.name ? ' ' + esc(o.name) : ''}</b>${o.type ? `<span class="tag">${esc(o.type)}</span>` : ''}</p>${o.text ? `<p class="tx">${esc(o.text)}</p>` : '<p class="tx">이유를 말로 설명해 주세요.</p>'}<div class="row">${btn('rule', '이의 인정 +10', 'yes', 'data-ok="1"')}${btn('rule', '이의 기각', 'no', 'data-ok=""')}</div></div></div>`;
-    const i = $('#cut img', this.root); i.removeAttribute('width'); i.removeAttribute('height');
+    Snd.objection(); this.objT = Date.now() + 20000; this.objDone = 0;
+    $('#cut', this.root).innerHTML = `<div class="cut ${o.side}" role="dialog" aria-label="이의 제기"><div class="rays"></div><div class="who">${img(o.side, { angry: 1, open: 1, point: 1 }, null, 1)}</div><div class="shout">이의 있음!</div><div class="why" id="why"></div></div>`;
+    const i = $('#cut img', this.root); i.removeAttribute('width'); i.removeAttribute('height'); this.why(o);
+  }
+  // 이의 내용과 판정 버튼. 배심원 판정이면 투표를 모아서 보여 줘요
+  why(o) {
+    const el = $('#why', this.root); if (!el) return; const jury = this.byJury && this.mem('jury').length, t = tally(this.D, 'o' + o.id), n = t.a + t.b;
+    const head = `<p><b>${esc(SIDE[o.side])} 측${o.name ? ' ' + esc(o.name) : ''}</b>${o.type ? `<span class="tag">${esc(o.type)}</span>` : ''}</p><p class="tx">${o.text ? esc(o.text) : '이유를 말로 설명해 주세요.'}</p>`;
+    const two = `<div class="row">${btn('rule', '이의 인정 +10', 'yes', 'data-ok="1"')}${btn('rule', '이의 기각', 'no', 'data-ok=""')}</div>`;
+    if (!jury) { patch(el, head + (this.byJury ? '<p class="jv">배심원은 손을 들어 주세요. 더 많은 쪽을 눌러요.</p>' : '') + two); return; }
+    if (n >= jury || Date.now() > this.objT) this.objDone = 1;
+    const ok = t.a > t.b, sec = Math.max(0, Math.ceil((this.objT - Date.now()) / 1000));
+    patch(el, head + (this.objDone ? `<p class="jv big">배심원 판정: 인정 ${t.a} : 기각 ${t.b}</p><div class="row">${btn('rule', ok ? '이의를 인정합니다 +10' : '이의를 기각합니다', ok ? 'yes' : 'no', `data-ok="${ok ? 1 : ''}"`)}</div>` : `<p class="jv">배심원 투표 중 ${n}/${jury}명, ${sec}초</p><div class="row">${btn('ruleend', '투표 마치기')}</div>`));
   }
   async add(side, n) { const s = Object.assign({ pro: 0, con: 0 }, this.D.score); s[side] = Math.max(0, s[side] + n); await this.net.set(this.R + '/score', s); }
   log(o) { return this.net.push(this.R + '/log', Object.assign({ st: this.st.id, t: this.net.now(), uid: this.net.uid }, o)); }
@@ -156,12 +228,13 @@ class Board {
     if (i < 0 || i >= this.S.length || this.busy) return; this.busy = 1;
     const s = this.S[i], back = i < this.D.st.i, now = this.net.now(), dur = s.m ? s.m * 60000 : 0; this.line = 0; this.rev = 0; this.warned = 0; this.typed = ''; this.vs = 0; this.revealing = 0; clearTimeout(this.vt); $('#evi', this.root).innerHTML = '';
     if (s.k === 'sp') { const b = this.D.briefs && this.D.briefs[s.side] && this.D.briefs[s.side][s.id]; await this.net.set(this.R + '/shown/' + s.id, Object.assign({}, b, { name: this.owner(s.id) })); }
-    if (s.k === 'verdict') this.revealing = 1; if (s.k === 'verdict' && !(back && this.D.pub && this.D.pub.result)) await this.net.set(this.R + '/pub/result', verdictOf(this.D, this.c));
+    if (s.k === 'verdict') this.revealing = 1; const RP = s.g == null ? '' : 'g' + s.g; if (s.k === 'verdict' && !(back && this.D.pub && this.D.pub['result' + RP])) await this.net.set(this.R + '/pub/result' + RP, verdictOf(this.D, s.g == null ? this.c : groupCase(this.D.meta, s.g), RP));
+    if (this.grp && s.g !== this.st.g) { const up = { score: { pro: 0, con: 0 }, cnt: { pro: 0, con: 0 } }; if (this.st.g != null) up['pub/sc/' + this.st.g] = { s: this.D.score, n: this.D.cnt }; const kept = s.g != null && this.D.pub && this.D.pub.sc && this.D.pub.sc[s.g]; if (kept) { up.score = kept.s; up.cnt = kept.n; } await this.net.update(this.R, up); if (s.g != null) await this.fill(1); } else if (s.all) await this.fill(1);
     await this.net.update(this.R, { obj: null, cue: null, st: { i, dur, run: !!dur, end: dur ? now + dur + 1500 : null, left: dur } });
     this.busy = 0; scrollTo(0, 0);
     if (s.k === 'verdict') this.reveal(); else if (s.k === 'intro' || s.k === 'judge') { this.gavel = performance.now() - this.t0; Snd.gavel(); } else Snd.step();
     if (s.k === 'sp') setTimeout(() => this.alive && this.st.id === s.id && Snd.babble(s.side, 9), 450);
-    if (s.k !== 'intro' && s.k !== 'lobby') this.banner(s.t);
+    if (s.g != null && s.k === 'intro') this.banner(`${s.g + 1}조 재판을 시작합니다`); else if (s.k !== 'intro' && s.k !== 'lobby') this.banner(s.t);
     if (this.opt.demo) this.opt.demo.stage(s, this);
   }
   reveal() {
@@ -180,6 +253,10 @@ class Board {
       case 'obj': if (D.obj) return; N.set(R + '/obj', { id: 'T' + Date.now(), uid: N.uid, name: '', side: d.s, type: '', text: '', t: N.now() }); break;
       case 'rule': { const o = D.obj; if (!o) return; const ok = !!d.ok; await this.log({ k: 'obj', side: o.side, uid: o.uid, name: o.name, type: o.type, text: o.text, ok }); if (ok) await this.add(o.side, 10); const c = Object.assign({ pro: 0, con: 0 }, D.cnt); c[o.side]++; await N.set(R + '/cnt', c); const held = D.st.held; await N.update(R, { obj: null }); if (held) await N.update(R + '/st', { run: true, end: N.now() + D.st.left, held: null }); this.gavel = performance.now() - this.t0; ok ? Snd.ok() : Snd.no(); this.banner(ok ? `이의를 인정합니다. ${SIDE[o.side]} 측 +10` : '이의를 기각합니다.', ok ? o.side : ''); break; }
       case 'star': this.add(d.s, 5); Snd.ok(); this.log({ k: 'star', side: d.s, text: '재판장 칭찬', name: '' }); this.banner(`훌륭한 변론입니다. ${SIDE[d.s]} 측 +5`, d.s); break;
+      case 'ruleend': this.objDone = 1; this.why(D.obj); break;
+      case 'help': this.help = !this.help; store.set('help', this.help); this.sheet(''); this.render(); break;
+      case 'jmode': await N.set(R + '/meta/judge', this.byJury ? 'teacher' : 'jury'); setTimeout(() => this.menu(), 60); break;
+      case 'how': this.sheet(`<h2>선생님용 하는 방법</h2>${teachHow}<h2>학생용 하는 방법</h2>${['pro', 'jury'].map(x => `<h3>${x === 'pro' ? '변호인단 (찬성, 반대)' : '배심원'}</h3>${howCards(x)}`).join('')}`, 1); break;
       case 'evx': $('#evi', this.root).innerHTML = ''; break;
       case 'evs': this.sheet(`<h2>증거품</h2><p class="sub">누르면 칠판에 크게 보여요.</p><div class="evg">${this.c.ev.map((e, i) => evCard(e, i, 0, 'evshow')).join('') || '<p>이 사건에는 준비된 증거품이 없어요.</p>'}</div>`, 1); break;
       case 'evshow': this.sheet(''); this.showEv({ i: +d.i, side: this.st.side && this.st.k === 'sp' ? this.st.side : '' }); break;
@@ -209,35 +286,50 @@ class Board {
   }
   sheet(h, wide) { const el = $('#sheet', this.root); el.innerHTML = h ? `<div class="veil"><div class="sheet${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${h}<button type="button" class="close" data-a="x" aria-label="닫기"></button></div></div>` : ''; if (h) $('.sheet', el).focus?.(); }
   menu() {
-    const m = [['steps', '재판 순서'], ['rules', '규칙 보기'], ['people', '참가자'], ['sample', '예시 변론'], ['snd', '효과음 ' + (Snd.on ? '끄기' : '켜기')], ['bgm', '배경음 ' + (Snd.music ? '끄기' : '켜기')], ['full', '전체 화면'], ['paper', '판결문'], ['csv', '학생 기록'], ['quit', '재판 끝내기']];
-    const demo = this.opt.demo ? `<h3>학생 화면 미리 보기</h3><div class="grid3">${this.opt.demo.views().map(([u, t]) => btn('view', t, 'y', `data-u="${u}"`)).join('')}</div>` : '';
+    const m = [['how', '하는 방법'], ['help', '진행 도우미 ' + (this.help ? '끄기' : '켜기')], ['jmode', '이의 판정: ' + (this.byJury ? '배심원' : '선생님')], ['steps', '재판 순서'], ['rules', '규칙 보기'], ['people', '참가자'], ['sample', '예시 변론'], ['snd', '효과음 ' + (Snd.on ? '끄기' : '켜기')], ['bgm', '배경음 ' + (Snd.music ? '끄기' : '켜기')], ['full', '전체 화면'], ['paper', '판결문'], ['csv', '학생 기록'], ['quit', '재판 끝내기']];
+    const demo = this.opt.demo ? `<h3>학생 화면 미리 보기</h3><div class="grid3">${this.opt.demo.views(this).map(([u, t]) => btn('view', t, 'y', `data-u="${u}"`)).join('')}</div>` : '';
     this.sheet(`<h2>메뉴</h2><div class="grid3">${m.map(([a, t]) => btn(a, t, a === 'quit' ? 'no' : '')).join('')}</div>${demo}`);
   }
   people() {
     const all = ents(this.D.members).sort((a, b) => a[1].name.localeCompare(b[1].name, 'ko', { numeric: true }));
-    this.sheet(`<h2>참가자 ${all.length}명</h2><p class="sub">역할을 누르면 바로 바뀌어요. 맡은 발언 칸은 비워져요.</p><ul class="ppl">${all.map(([u, m]) => `<li><b>${esc(m.name)}</b><span>${Object.keys(SIDE).map(r => `<button type="button" data-a="role" data-u="${esc(u)}" data-r="${r}" class="${r} ${m.role === r ? 'on' : ''}">${SIDE[r]}</button>`).join('')}<button type="button" data-a="kick" data-u="${esc(u)}">내보내기</button></span></li>`).join('') || '<li>아직 들어온 학생이 없어요.</li>'}</ul>`, 1);
+    this.sheet(`<h2>참가자 ${all.length}명</h2><p class="sub">${this.grp ? '조를 고르면 바로 바뀌어요.' : '역할을 누르면 바로 바뀌어요. 맡은 발언 칸은 비워져요.'}</p><ul class="ppl">${all.map(([u, m]) => `<li><b>${esc(m.name)}</b><span>${this.grp ? `<select data-seat="${esc(u)}" aria-label="${esc(m.name)} 조"><option value="">조 없음</option>${Array.from({ length: this.D.meta.gn }, (_, g) => ['pro', 'con'].map(x => { const t = seatOf(this.D, u); return `<option value="${g}_${x}" ${t && t.g === g && t.side === x ? 'selected' : ''}>${g + 1}조 ${SIDE[x]}</option>`; }).join('')).join('')}</select>` : Object.keys(SIDE).map(r => `<button type="button" data-a="role" data-u="${esc(u)}" data-r="${r}" class="${r} ${m.role === r ? 'on' : ''}">${SIDE[r]}</button>`).join('')}<button type="button" data-a="kick" data-u="${esc(u)}">내보내기</button></span></li>`).join('') || '<li>아직 들어온 학생이 없어요.</li>'}</ul>`, 1);
+  }
+  // 학생 한 명을 조에 앉혀요 (v: '조_편', 빈 값이면 조에서 빼기)
+  async seat(u, v) {
+    const up = {}, D = this.D; for (const [k, x] of ents(D.slots)) if (x === u) up['slots/' + k] = null;
+    if (v) { const [g, side] = v.split('_'); let i = 0; while (D.slots && D.slots[seatKey(g, side, i)] && D.members[D.slots[seatKey(g, side, i)]]) i++; up['slots/' + seatKey(g, side, i)] = u; }
+    await this.net.update(this.R, up);
+  }
+  // 조 자동 편성: 이미 고른 자리는 두고, 나머지를 앞 조부터 고르게 채워요
+  async autoSeat() {
+    const D = this.D, { gn, gs } = D.meta, half = gs / 2, left = Object.keys(D.members || {}).filter(u => !seatOf(D, u)); for (let i = left.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[left[i], left[j]] = [left[j], left[i]]; }
+    const up = {}, used = k => D.slots && D.slots[k] && D.members[D.slots[k]];
+    for (let i = 0; i < 20 && left.length; i++) for (let g = 0; g < gn && left.length; g++) for (const side of ['pro', 'con']) { const k = seatKey(g, side, i); if (left.length && !used(k)) up['slots/' + k] = left.pop(); }
+    await this.net.update(this.R, up); this.banner('조를 나눴어요');
   }
   async auto() {
+    if (this.grp) return this.autoSeat();
     const ids = Object.keys(this.D.members || {}); for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[ids[i], ids[j]] = [ids[j], ids[i]]; }
     const n = ids.length, team = n < 4 ? Math.floor(n / 2) : Math.max(1, Math.min(Math.round(n * .3), 10)), up = {};
-    ids.forEach((u, i) => { up[`members/${u}/role`] = i < team ? 'pro' : i < team * 2 ? 'con' : i === team * 2 ? 'clerk' : 'jury'; }); if (n === team * 2 + 1) up[`members/${ids[n - 1]}/role`] = 'jury';
+    ids.forEach((u, i) => { up[`members/${u}/role`] = i < team ? 'pro' : i < team * 2 ? 'con' : i === team * 2 && this.D.meta.fmt !== 'easy' ? 'clerk' : 'jury'; }); if (n === team * 2 + 1) up[`members/${ids[n - 1]}/role`] = 'jury';
     for (const [p, v] of ents(up)) await this.net.set(this.R + '/' + p, v); await this.net.set(this.R + '/slots', null); this.fill(up); this.banner('역할을 나눴어요');
   }
-  async fill() {
+  async fill(quiet) {
     await new Promise(r => setTimeout(r, 80));
-    for (const side of ['pro', 'con']) { const ms = this.mem(side).map(x => x[0]); if (!ms.length) continue; const cnt = {}; vals(this.D.slots).forEach(u => cnt[u] = (cnt[u] || 0) + 1);
-      for (const s of slotsOf(this.S, side)) if (!(this.D.slots && this.D.slots[s.id] && this.D.members[this.D.slots[s.id]])) { ms.sort((a, b) => (cnt[a] || 0) - (cnt[b] || 0)); cnt[ms[0]] = (cnt[ms[0]] || 0) + 1; await this.net.set(`${this.R}/slots/${s.id}`, ms[0]); } }
-    Snd.ok();
+    for (const g of this.grp ? Array.from({ length: this.D.meta.gn }, (_, i) => i) : [null]) for (const side of ['pro', 'con']) { const ms = g == null ? this.mem(side).map(x => x[0]) : seated(this.D, g, side); if (!ms.length) continue; const cnt = {}; ents(this.D.slots).forEach(([k, u]) => { if (!k.startsWith('seat_')) cnt[u] = (cnt[u] || 0) + 1; });
+      for (const s of slotsOf(this.S, side, g)) if (!(this.D.slots && this.D.slots[s.id] && this.D.members[this.D.slots[s.id]])) { ms.sort((a, b) => (cnt[a] || 0) - (cnt[b] || 0)); cnt[ms[0]] = (cnt[ms[0]] || 0) + 1; await this.net.set(`${this.R}/slots/${s.id}`, ms[0]); } }
+    if (!quiet) Snd.ok();
   }
   /* ---------- 그리기 ---------- */
   render() {
     if (!this.D || !this.alive) return; const D = this.D, s = this.st, r = this.root, sc = Object.assign({ pro: 0, con: 0 }, D.score), max = D.meta.obj, cn = Object.assign({ pro: 0, con: 0 }, D.cnt);
     $('.board', r).dataset.k = s.k;
     for (const [side, id] of [['pro', '#hP'], ['con', '#hC']]) patch($(id, r), `${img(side, {}, null, 1, side === 'con')}<div><b>${SIDE[side]} 측</b><strong>${sc[side]}<small>점</small></strong></div><div class="tk" title="남은 이의"><span>이의</span>${Array.from({ length: max }, (_, i) => `<i class="${i < max - cn[side] ? 'on' : ''}"></i>`).join('')}</div>${['sp', 'cx', 'free', 'jq'].includes(s.k) ? btn('star', '칭찬 +5', '', `data-s="${side}"`) : ''}`);
-    patch($('#hS', r), esc(s.t));
+    patch($('#hS', r), (s.g == null ? '' : `${s.g + 1}조 `) + esc(s.t));
+    { const [say, press] = helpLine(s, D, this.grp); patch($('#help', r), this.help ? `<div class="helpb">${img('judge', {}, null, 1)}<p><em>이렇게 말해요</em>${esc(say)}</p><p><em>이걸 눌러요</em>${esc(press)}</p>${btn('help', '도우미 끄기')}</div>` : ''); }
     const tot = sc.pro + sc.con, p = tot ? Math.round(sc.pro / tot * 100) : 50; patch($('#hG', r), `<i style="width:${p}%"></i>`);
     const deb = ['sp', 'cx', 'free', 'jq'].includes(s.k);
-    patch($('#bar', r), btn('prev', '이전', '', D.st.i ? '' : 'disabled') + (s.m ? btn('run', D.st.run ? '멈춤' : '시작') + btn('more', '+30초') : '') + (deb ? btn('obj', '찬성 이의', 'pro', 'data-s="pro"') + btn('obj', '반대 이의', 'con', 'data-s="con"') + btn('evs', '증거품') : '') + btn('menu', '메뉴') + (D.st.i < this.S.length - 1 ? btn('next', s.k === 'lobby' ? '재판 시작' : '다음', 'y') : btn('paper', '판결문 저장', 'y')));
+    patch($('#bar', r), btn('prev', '이전', '', D.st.i ? '' : 'disabled') + (s.m ? btn('run', D.st.run ? '멈춤' : '시작') + btn('more', '+30초') : '') + (deb ? btn('obj', '찬성 이의', 'pro', 'data-s="pro"') + btn('obj', '반대 이의', 'con', 'data-s="con"') + btn('evs', '증거품') : '') + btn('menu', '메뉴') + (D.st.i < this.S.length - 1 ? btn('next', s.k === 'lobby' ? (this.grp ? '준비 시작' : '재판 시작') : this.grp && (s.k === 'verdict' || s.all) && this.S[D.st.i + 1].g != null ? `${this.S[D.st.i + 1].g + 1}조 재판 시작` : '다음', 'y') : btn('paper', '판결문 저장', 'y')));
     this.dialog(s); this.panel(s); this.tick();
   }
   dialog(s) {
@@ -270,28 +362,36 @@ class Board {
   }
   panel(s) {
     const D = this.D, c = this.c, el = $('#pan', this.root), op = (D.pub && D.pub.open) || {}, solo = !D.members; let h = '';
+    if (this.grp && (s.k === 'lobby' || s.all)) {
+      const lob = s.k === 'lobby', m = D.meta, url = location.host + location.pathname.replace(/index\.html$/, ''), none = this.mem('jury').filter(([u]) => !seatOf(D, u));
+      const nm = (g, side) => seated(D, g, side).map(u => { const sl = slotsOf(this.S, side, g).filter(x => D.slots[x.id] === u), ok = sl.length && sl.every(x => { const b = D.briefs && D.briefs[side] && D.briefs[side][x.id]; return b && b.c; }); return `<span class="${ok ? 'rdy' : ''}">${esc(D.members[u].name)}</span>`; }).join('') || '<i>비어 있음</i>';
+      h = `<div class="card lob grp">${lob ? (this.net.local && !this.opt.demo ? '<div class="motion"><h2>조를 정하고 시작해 주세요</h2></div>' : `<div class="join">${this.opt.demo ? '<p>체험 재판이라 가상의 학생들이 함께해요. 이름은 모두 예시예요.</p>' : `<div class="qr" id="qr"></div><p>주소 <b>${esc(url)}</b></p><p>입장 번호 <strong>${esc(this.code)}</strong></p>`}</div>`) : '<div class="motion"><h2>우리 조 사건을 읽고 변론을 준비해요</h2></div>'}
+<div class="gs">${Array.from({ length: m.gn }, (_, g) => { const c = groupCase(m, g); return `<div class="g1"><h3>${g + 1}조 <small>${esc(c.tag)}</small></h3><p class="gm">${esc(c.motion)}</p><div class="gp"><b>찬성</b>${nm(g, 'pro')}</div><div class="gp con"><b>반대</b>${nm(g, 'con')}</div></div>`; }).join('')}</div>
+<p class="wait">${lob ? `모두 ${Object.keys(D.members || {}).length}명${none.length ? `, 아직 조가 없는 학생 ${none.length}명: ${none.map(x => esc(x[1].name)).join(', ')}` : ''}` : '초록색은 준비가 끝난 학생이에요'}</p>${D.members || lob ? `<div class="row">${btn('auto', '조 자동 편성')}${btn('people', '참가자 고치기')}${btn('how', '하는 방법')}${btn('rules', '규칙 보기')}</div>` : ''}</div>`;
+      if (patch(el, h) && $('#qr', el) && window.qrcode) { const q = qrcode(0, 'M'); q.addData(location.href.split('#')[0].split('?')[0] + '#r' + this.code); q.make(); $('#qr', el).innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } return;
+    }
     if (s.k === 'lobby') {
       const url = location.host + location.pathname.replace(/index\.html$/, '');
       const col = side => `<div class="col ${side}"><h3>${SIDE[side]} 변호인단 <small>${this.mem(side).length}명</small></h3><ul>${slotsOf(this.S, side).map(x => `<li><span>${esc(x.short)}</span><b>${esc(this.owner(x.id)) || '<i>비어 있음</i>'}</b></li>`).join('')}</ul><p>${this.mem(side).map(x => esc(x[1].name)).join(', ')}</p></div>`;
-      const others = `<div class="col etc"><h3>배심원 <small>${this.mem('jury').length}명</small></h3><p>${this.mem('jury').map(x => esc(x[1].name)).join(', ') || '아직 없어요'}</p><h3>속기사 <small>${this.mem('clerk').length}명</small></h3><p>${this.mem('clerk').map(x => esc(x[1].name)).join(', ') || '아직 없어요'}</p></div>`;
-      h = `<div class="card lob"><div class="motion"><small>${esc(c.title)}</small><h2>${esc(c.motion)}</h2></div>${this.net.local && !this.opt.demo ? `<div class="soloh"><p>찬성 변호인단, 반대 변호인단, 배심원을 정하고 시작해 주세요. 이의 제기와 투표는 아래 버튼으로 직접 넣어요.</p>${rulesHTML()}</div>` : `<div class="join">${this.opt.demo ? '<p>체험 재판이라 가상의 학생 15명이 함께해요. 이름은 모두 예시예요.</p>' : `<div class="qr" id="qr"></div><p>주소 <b>${esc(url)}</b></p><p>입장 번호 <strong>${esc(this.code)}</strong></p>`}</div><div class="cols">${col('pro')}${col('con')}${others}</div><div class="row">${btn('auto', '역할 자동 나누기')}${btn('fill', '빈 발언 칸 채우기')}${btn('people', '참가자 고치기')}${btn('rules', '규칙 보기')}</div>`}</div>`;
+      const others = `<div class="col etc"><h3>배심원 <small>${this.mem('jury').length}명</small></h3><p>${this.mem('jury').map(x => esc(x[1].name)).join(', ') || '아직 없어요'}</p>${D.meta.fmt === 'easy' ? '' : `<h3>속기사 <small>${this.mem('clerk').length}명</small></h3><p>${this.mem('clerk').map(x => esc(x[1].name)).join(', ') || '아직 없어요'}</p>`}</div>`;
+      h = `<div class="card lob"><div class="motion"><small>${esc(c.title)}</small><h2>${esc(c.motion)}</h2></div>${this.net.local && !this.opt.demo ? `<div class="soloh"><p>찬성 변호인단, 반대 변호인단, 배심원을 정하고 시작해 주세요. 이의 제기와 투표는 아래 버튼으로 직접 넣어요.</p>${rulesHTML()}</div>` : `<div class="join">${this.opt.demo ? '<p>체험 재판이라 가상의 학생 15명이 함께해요. 이름은 모두 예시예요.</p>' : `<div class="qr" id="qr"></div><p>주소 <b>${esc(url)}</b></p><p>입장 번호 <strong>${esc(this.code)}</strong></p>`}</div><div class="cols">${col('pro')}${col('con')}${others}</div><div class="row">${btn('auto', '역할 자동 나누기')}${btn('fill', '빈 발언 칸 채우기')}${btn('people', '참가자 고치기')}${btn('how', '하는 방법')}${btn('rules', '규칙 보기')}</div>`}</div>`;
       if (patch(el, h) && $('#qr', el) && window.qrcode) { const q = qrcode(0, 'M'); q.addData(location.href.split('#')[0].split('?')[0] + '#r' + this.code); q.make(); $('#qr', el).innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } return;
     }
     if (s.k === 'warm') {
       const w = c.warm[s.q], t = tally(D, s.id), show = op[s.id] || !D.st.run;
       h = `<div class="card warm"><h2>${esc(w.q)}</h2>${w.pic ? `<canvas class="road px" width="240" height="72" data-p="${esc(w.pic.join())}"></canvas>` : ''}${this.bars(t, w.a, w.b, show)}<div class="row mid2">${show ? '' : `<p class="wait">${t.a + t.b}명이 골랐어요</p>${btn('open', '결과 공개', 'y', `data-k="${s.id}"`)}`}${this.steppers(s.id, w.a, w.b)}</div></div>`;
     }
-    if (s.k === 'vote') { const t = tally(D, 'pre'); h = `<div class="card warm"><small class="lead">변론을 듣기 전, 지금 내 생각은?</small><h2>${esc(c.motion)}</h2>${this.bars(t, '찬성', '반대', op.pre)}<div class="row mid2">${op.pre ? '' : `<p class="wait">${t.a + t.b}명이 투표했어요</p>${btn('open', '결과 공개', '', 'data-k="pre"')}`}${this.steppers('pre', '찬성', '반대')}</div></div>`; }
+    if (s.k === 'vote') { const t = tally(D, s.id); h = `<div class="card warm"><small class="lead">변론을 듣기 전, 지금 내 생각은?</small><h2>${esc(c.motion)}</h2>${this.bars(t, '찬성', '반대', op[s.id])}<div class="row mid2">${op[s.id] ? '' : `<p class="wait">${t.a + t.b}명이 투표했어요</p>${btn('open', '결과 공개', '', `data-k="${s.id}"`)}`}${this.steppers(s.id, '찬성', '반대')}</div></div>`; }
     if (s.k === 'prep' || s.k === 'huddle') {
       const done = (side, x) => { const b = D.briefs && D.briefs[side] && D.briefs[side][x.id]; return b && (b.c || b.q1); };
-      h = `<div class="card prep"><h2>${esc(c.motion)}</h2><div class="cols">${['pro', 'con'].map(side => `<div class="col ${side}"><h3>${SIDE[side]} 변호인단</h3><ul>${slotsOf(this.S, side).map(x => `<li><span>${esc(x.short)}</span><b>${esc(this.owner(x.id)) || '<i>말로 준비</i>'}</b>${done(side, x) ? '<em class="ok">준비됨</em>' : ''}</li>`).join('')}</ul></div>`).join('')}<div class="col etc"><h3>배심원이 판단할 쟁점</h3><ul class="iss">${c.issues.map(x => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span></li>`).join('')}</ul></div></div></div>`;
+      h = `<div class="card prep"><h2>${esc(c.motion)}</h2><div class="cols">${['pro', 'con'].map(side => `<div class="col ${side}"><h3>${SIDE[side]} 변호인단</h3><ul>${slotsOf(this.S, side, s.g).map(x => `<li><span>${esc(x.short)}</span><b>${esc(this.owner(x.id)) || '<i>말로 준비</i>'}</b>${done(side, x) ? '<em class="ok">준비됨</em>' : ''}</li>`).join('')}</ul></div>`).join('')}<div class="col etc"><h3>배심원이 판단할 쟁점</h3><ul class="iss">${c.issues.map(x => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span></li>`).join('')}</ul></div></div></div>`;
     }
     if (s.k === 'judge') {
-      const n = ents(D.judge).filter(([, v]) => v && Object.keys(v).length >= c.issues.length).length, p = tally(D, 'post');
-      h = `<div class="card jud"><small class="lead">배심원은 쟁점마다 더 설득력 있던 쪽을 골라 주세요</small>${c.issues.map((x, i) => { const t = issueTally(D, i); return `<div class="isr"><div><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>${this.steppers('i' + i, '찬성 ' + (solo ? t.a : ''), '반대 ' + (solo ? t.b : ''))}</div>`; }).join('')}<div class="isr last"><div><b>모두의 두 번째 투표</b><span>변론을 듣고 난 지금, 논제에 대한 내 생각은?</span></div>${this.steppers('post', '찬성 ' + (solo ? p.a : ''), '반대 ' + (solo ? p.b : ''))}</div>${solo ? '' : `<p class="wait">배심원 ${n}/${this.mem('jury').length}명 판정 완료, 두 번째 투표 ${p.a + p.b}명 참여</p>`}</div>`;
+      const n = ents(D.judge).filter(([, v]) => v && c.issues.every((_, i) => v[this.P + 'i' + i])).length, p = tally(D, this.P + 'post');
+      h = `<div class="card jud"><small class="lead">배심원은 쟁점마다 더 설득력 있던 쪽을 골라 주세요</small>${c.issues.map((x, i) => { const t = issueTally(D, i, this.P); return `<div class="isr"><div><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>${this.steppers(this.P + 'i' + i, '찬성 ' + (solo ? t.a : ''), '반대 ' + (solo ? t.b : ''))}</div>`; }).join('')}<div class="isr last"><div><b>모두의 두 번째 투표</b><span>변론을 듣고 난 지금, 논제에 대한 내 생각은?</span></div>${this.steppers(this.P + 'post', '찬성 ' + (solo ? p.a : ''), '반대 ' + (solo ? p.b : ''))}</div>${solo ? '' : `<p class="wait">배심원 ${n}/${this.mem('jury').length}명 판정 완료, 두 번째 투표 ${p.a + p.b}명 참여</p>`}</div>`;
     }
     if (s.k === 'verdict') {
-      const v = D.pub && D.pub.result; if (v) { const k = this.revealing ? this.vs : 9, fin = k > v.iss.length; const tag = w => w === 'tie' ? '동점' : SIDE[w] + ' 우세';
+      const v = D.pub && D.pub['result' + this.P]; if (v) { const k = this.revealing ? this.vs : 9, fin = k > v.iss.length; const tag = w => w === 'tie' ? '동점' : SIDE[w] + ' 우세';
         h = `<div class="card ver"><small class="lead">${esc(c.motion)}</small><div class="vis">${v.iss.map((x, i) => `<div class="vi ${i < k ? x.w : 'hid'}"><b>${esc(x.n)}</b><strong>${i < k ? tag(x.w) : '?'}</strong><span>${i < k ? `찬성 ${x.a} : 반대 ${x.b}` : ''}</span></div>`).join('')}</div>${fin ? `<div class="stamp ${v.w}"><small>주문</small><strong>${v.w === 'tie' ? '무승부' : SIDE[v.w] + ' 측 승'}</strong></div><p class="why2">${v.by === 'issue' ? `쟁점 ${v.iss.length}개 가운데 ${Math.max(v.wp, v.wc)}개에서 더 설득력 있었습니다.` : v.by === 'score' ? `쟁점은 비겼지만 법정 점수가 ${v.pro} : ${v.con}로 앞섰습니다.` : '쟁점도 점수도 똑같습니다. 두 팀 모두 훌륭했습니다.'} 어느 생각이 정답인지가 아니라 <b>누가 더 잘 설득했는지</b>에 대한 판결입니다.</p>${v.pre[0] + v.pre[1] + v.post[0] + v.post[1] ? `<div class="shift"><h3>우리 반의 생각은 이렇게 움직였어요</h3>${[['처음', v.pre], ['지금', v.post]].filter(x => x[1][0] + x[1][1]).map(([t, x]) => { const n = x[0] + x[1], w = n ? Math.round(x[0] / n * 100) : 50; return `<div class="sb"><span>${t}</span><div><i class="pro" style="width:${w}%">${x[0] ? '찬성 ' + x[0] : ''}</i><i class="con" style="width:${100 - w}%">${x[1] ? '반대 ' + x[1] : ''}</i></div></div>`; }).join('')}${v.both ? `<p>생각이 바뀐 사람 <b>${v.moved}명</b></p>` : ''}</div>` : ''}` : ''}</div>`; }
     }
     if (s.k === 'refl') {
@@ -305,24 +405,26 @@ class Board {
     if (patch(el, h)) { const r = $('.road', el); if (r) road(r); }
   }
   /* ---------- 판결문과 기록 ---------- */
-  doc() {
-    const D = this.D, c = this.c, v = (D.pub && D.pub.result) || verdictOf(D, c), d = new Date(D.meta.created), nm = r => this.mem(r).map(x => x[1].name).join(', ') || '-';
-    const rows = this.S.filter(s => ['sp', 'cx', 'free', 'jq'].includes(s.k)).map(s => {
+  doc(g) {
+    const D = this.D, gp = g != null, P = gp ? 'g' + g : '', c = gp ? groupCase(D.meta, g) : this.c, v = (D.pub && D.pub['result' + P]) || verdictOf(D, c, P), d = new Date(D.meta.created);
+    const nm = r => (gp ? (r === 'jury' ? ents(D.members).filter(([u]) => { const t = seatOf(D, u); return !t || t.g !== g; }).map(x => x[1].name) : r === 'clerk' ? [] : seated(D, g, r).map(u => D.members[u].name)) : this.mem(r).map(x => x[1].name)).join(', ') || '-';
+    const rows = this.S.filter(s => s.g === (gp ? g : undefined) && ['sp', 'cx', 'free', 'jq'].includes(s.k)).map(s => {
       const b = D.shown && D.shown[s.id], out = []; if (b) { if (b.c) out.push('주장: ' + b.c); if (b.r) out.push('이유: ' + b.r); const e = b.ev ? String(b.ev).split(',').map(i => c.ev[i]).filter(Boolean).map(x => `${x.t}(${x.s})`) : []; if (e.length || b.x) out.push('근거: ' + [e.join(', '), b.x].filter(Boolean).join(' / ')); if (b.p) out.push('윤리 원칙: ' + b.p); }
       vals(D.log).filter(l => l.st === s.id && l.k !== 'star').forEach(l => out.push(`[${{ q: '질문', a: '답변', n: '발언', obj: '이의 ' + (l.ok ? '인정' : '기각'), ev: '증거 제시', jq: '배심원 질문' }[l.k]}] ${l.side ? SIDE[l.side] + ' 측 ' : ''}${l.name || ''} ${l.type ? l.type + '. ' : ''}${l.text || ''}`)); return [s.t, this.owner(s.id) || '', out];
     });
     return { D, c, v, date: `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`, no: `${d.getFullYear()}윤리${this.code}`, nm, rows };
   }
+  docs() { if (!this.grp) return [null]; if (this.st.g != null) return [this.st.g]; const L = Array.from({ length: this.D.meta.gn }, (_, g) => g).filter(g => this.D.pub && this.D.pub['resultg' + g]); return L.length ? L : [0]; }
   paper() {
-    const { c, v, date, no, nm, rows, D } = this.doc();
-    this.sheet(`<article class="paper"><p class="pc">AI 윤리 재판소</p><h1>판 결</h1><table class="inf"><tr><th>사건</th><td>${esc(no)} ${esc(c.title)}</td></tr><tr><th>피고</th><td>${esc(c.job)} ${esc(c.name)}</td></tr><tr><th>논제</th><td>${esc(c.motion)}</td></tr><tr><th>찬성 측</th><td>${esc(nm('pro'))}</td></tr><tr><th>반대 측</th><td>${esc(nm('con'))}</td></tr><tr><th>배심원</th><td>${esc(nm('jury'))}</td></tr><tr><th>속기사</th><td>${esc(nm('clerk'))}</td></tr><tr><th>날짜</th><td>${date}</td></tr></table>
+    this.sheet(this.docs().map(g => { const { c, v, date, no, nm, rows, D } = this.doc(g); return `<article class="paper"><p class="pc">AI 윤리 재판소</p><h1>판 결</h1><table class="inf"><tr><th>사건</th><td>${esc(no)} ${esc(c.title)}</td></tr><tr><th>피고</th><td>${esc(c.job)} ${esc(c.name)}</td></tr><tr><th>논제</th><td>${esc(c.motion)}</td></tr><tr><th>찬성 측</th><td>${esc(nm('pro'))}</td></tr><tr><th>반대 측</th><td>${esc(nm('con'))}</td></tr><tr><th>배심원</th><td>${esc(nm('jury'))}</td></tr><tr><th>속기사</th><td>${esc(nm('clerk'))}</td></tr><tr><th>날짜</th><td>${date}</td></tr></table>
 <h2>주문</h2><p class="pw">${v.w === 'tie' ? '무승부로 한다.' : SIDE[v.w] + ' 측의 승리로 한다.'}</p><h2>이유</h2><h3>1. 쟁점 판정</h3><table><tr><th>쟁점</th><th>판정</th><th>찬성</th><th>반대</th></tr>${v.iss.map(x => `<tr><td>${esc(x.n)}</td><td>${x.w === 'tie' ? '동점' : SIDE[x.w] + ' 우세'}</td><td>${x.a}</td><td>${x.b}</td></tr>`).join('')}</table><p>법정 점수 찬성 ${v.pro}점, 반대 ${v.con}점. 처음 투표 찬성 ${v.pre[0]}, 반대 ${v.pre[1]}. 두 번째 투표 찬성 ${v.post[0]}, 반대 ${v.post[1]}.</p>
-<h3>2. 변론 경과</h3><table class="lgs"><tr><th>순서</th><th>발언자</th><th>기록</th></tr>${rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${r[2].map(esc).join('<br>') || '-'}</td></tr>`).join('')}</table>${D.refl ? `<h3>3. 우리의 AI 윤리 원칙</h3><ul>${ents(D.refl).map(([u, t]) => `<li>${esc(t)}${D.members && D.members[u] ? ` (${esc(D.members[u].name)})` : ''}</li>`).join('')}</ul>` : ''}</article><div class="row end noprint">${HOSTED ? btn('copy', '글로 복사', 'y') : btn('print', '인쇄 또는 PDF 저장', 'y') + btn('copy', '글로 복사') + btn('csv', '학생 기록(엑셀용)')}</div>`, 1);
+<h3>2. 변론 경과</h3><table class="lgs"><tr><th>순서</th><th>발언자</th><th>기록</th></tr>${rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${r[2].map(esc).join('<br>') || '-'}</td></tr>`).join('')}</table>${D.refl ? `<h3>3. 우리의 AI 윤리 원칙</h3><ul>${ents(D.refl).map(([u, t]) => `<li>${esc(t)}${D.members && D.members[u] ? ` (${esc(D.members[u].name)})` : ''}</li>`).join('')}</ul>` : ''}</article>`; }).join('') + `<div class="row end noprint">${HOSTED ? btn('copy', '글로 복사', 'y') : btn('print', '인쇄 또는 PDF 저장', 'y') + btn('copy', '글로 복사') + btn('csv', '학생 기록(엑셀용)')}</div>`, 1);
   }
-  plain() { const { c, v, date, no, nm, rows } = this.doc(); return [`AI 윤리 재판소 판결문`, `사건: ${no} ${c.title}`, `논제: ${c.motion}`, `날짜: ${date}`, `찬성 측: ${nm('pro')}`, `반대 측: ${nm('con')}`, '', `주문: ${v.w === 'tie' ? '무승부' : SIDE[v.w] + ' 측 승'}`, ...v.iss.map(x => `- ${x.n}: 찬성 ${x.a}, 반대 ${x.b}`), '', ...rows.flatMap(r => [`[${r[0]}] ${r[1]}`, ...r[2].map(x => '  ' + x)])].join('\n'); }
+  plain() { return this.docs().map(g => { const { c, v, date, no, nm, rows } = this.doc(g); return [`AI 윤리 재판소 판결문`, `사건: ${no} ${c.title}`, `논제: ${c.motion}`, `날짜: ${date}`, `찬성 측: ${nm('pro')}`, `반대 측: ${nm('con')}`, '', `주문: ${v.w === 'tie' ? '무승부' : SIDE[v.w] + ' 측 승'}`, ...v.iss.map(x => `- ${x.n}: 찬성 ${x.a}, 반대 ${x.b}`), '', ...rows.flatMap(r => [`[${r[0]}] ${r[1]}`, ...r[2].map(x => '  ' + x)])].join('\n'); }).join('\n\n\n'); }
   table() {
-    const D = this.D, L = vals(D.log), ab = { a: '찬성', b: '반대' }; const head = ['번호·이름', '역할', '맡은 발언', '주장·질문 준비', '이의 제기', '이의 인정', '증거 제시', '질문·기록', '첫 투표', '두 번째 투표', '나의 AI 윤리 원칙'];
-    return [head, ...ents(D.members).sort((a, b) => a[1].name.localeCompare(b[1].name, 'ko', { numeric: true })).map(([u, m]) => { const mine = this.S.filter(s => D.slots && D.slots[s.id] === u), me = L.filter(l => l.uid === u); return [m.name, SIDE[m.role], mine.map(s => s.short).join(' / '), mine.map(s => { const b = D.briefs && D.briefs[s.side] && D.briefs[s.side][s.id]; return b ? [b.c, b.r, b.q1, b.q2, b.q3].filter(Boolean).join(' ') : ''; }).filter(Boolean).join(' / '), me.filter(l => l.k === 'obj').length, me.filter(l => l.k === 'obj' && l.ok).length, me.filter(l => l.k === 'ev').length, me.filter(l => ['q', 'a', 'n', 'jq'].includes(l.k)).length, ab[D.votes && D.votes.pre && D.votes.pre[u]] || '', ab[D.votes && D.votes.post && D.votes.post[u]] || '', (D.refl && D.refl[u]) || '']; })];
+    const D = this.D, L = vals(D.log), ab = { a: '찬성', b: '반대' }; const Ps = this.grp ? Array.from({ length: D.meta.gn }, (_, g) => 'g' + g) : [''], vt = (u, k) => Ps.map(P => ab[D.votes && D.votes[P + k] && D.votes[P + k][u]]).filter(Boolean).join(' / ');
+    const head = ['번호·이름', '역할', '맡은 발언', '주장·질문 준비', '이의 제기', '이의 인정', '증거 제시', '질문·기록', '첫 투표', '두 번째 투표', '나의 AI 윤리 원칙'];
+    return [head, ...ents(D.members).sort((a, b) => a[1].name.localeCompare(b[1].name, 'ko', { numeric: true })).map(([u, m]) => { const mine = this.S.filter(s => D.slots && D.slots[s.id] === u), me = L.filter(l => l.uid === u); const t = this.grp && seatOf(D, u); return [m.name, this.grp ? (t ? `${t.g + 1}조 ${SIDE[t.side]}` : '배심원') : SIDE[m.role], mine.map(s => s.short).join(' / '), mine.map(s => { const b = D.briefs && D.briefs[s.side] && D.briefs[s.side][s.id]; return b ? [b.c, b.r, b.q1, b.q2, b.q3].filter(Boolean).join(' ') : ''; }).filter(Boolean).join(' / '), me.filter(l => l.k === 'obj').length, me.filter(l => l.k === 'obj' && l.ok).length, me.filter(l => l.k === 'ev').length, me.filter(l => ['q', 'a', 'n', 'jq'].includes(l.k)).length, vt(u, 'pre'), vt(u, 'post'), (D.refl && D.refl[u]) || '']; })];
   }
   csv() {
     const T = this.table();
@@ -369,7 +471,9 @@ class Student {
     if (a === 'tab') { this.tab = d.t; this.render(); return; }
     if (a === 'exit') { this.exit && this.exit(); return; }
     if (a === 'role') { const old = me && me.role; if (old && old !== d.r) for (const [s, v] of ents(D.slots)) if (v === this.u) await N.set(`${R}/slots/${s}`, null); if (!await N.set(`${R}/members/${this.u}`, { name: this.name || me.name, role: d.r, t: N.now() })) this.toast('지금은 역할을 바꿀 수 없어요'); return; }
-    if (a === 'slot') { const v = D.slots && D.slots[d.s]; if (v === this.u) return void N.set(`${R}/slots/${d.s}`, null); if (v) return this.toast('다른 친구가 맡은 칸이에요'); if (vals(D.slots).filter(x => x === this.u).length >= 2) return this.toast('한 사람은 두 칸까지 맡을 수 있어요'); if (!await N.claim(`${R}/slots/${d.s}`, this.u)) this.toast('방금 다른 친구가 골랐어요'); return; }
+    if (a === 'slot') { const v = D.slots && D.slots[d.s]; if (v === this.u) return void N.set(`${R}/slots/${d.s}`, null); if (v) return this.toast('다른 친구가 맡은 칸이에요'); if (ents(D.slots).filter(([k, x]) => x === this.u && !k.startsWith('seat_')).length >= 2) return this.toast('한 사람은 두 칸까지 맡을 수 있어요'); if (!await N.claim(`${R}/slots/${d.s}`, this.u)) this.toast('방금 다른 친구가 골랐어요'); return; }
+    if (a === 'hint') { this.hint = !this.hint; this.render(); return; }
+    if (a === 'seat') { const [g, side] = d.v.split('_'), t = this.seat; if (t && t.g === +g && t.side === side) return void N.set(`${R}/slots/${t.k}`, null); const old = t && t.k; for (let i = 0; i < D.meta.gs / 2; i++) if (await N.claim(`${R}/slots/${seatKey(g, side, i)}`, this.u)) { if (old) N.set(`${R}/slots/${old}`, null); return; } return this.toast('자리가 다 찼어요'); }
     if (a === 'vote') { this['v_' + d.k] = d.v; if (await N.set(`${R}/votes/${d.k}/${this.u}`, d.v)) this.toast('투표했어요'); this.render(); return; }
     if (a === 'jud') { N.set(`${R}/judge/${this.u}/${d.k}`, d.v); return; }
     if (a === 'pick') { const s = d.s, cur = this.brief(s), L = cur.ev ? String(cur.ev).split(',') : [], i = d.i; const n = L.includes(i) ? L.filter(x => x !== i) : [...L, i].slice(-2); N.set(`${R}/briefs/${me.role}/${s}/ev`, n.join(',') || null); return; }
@@ -386,33 +490,42 @@ class Student {
     if (a === 'refl') { const t = $('#rfx', this.root).value.trim(); if (!t) return this.toast('한 줄을 적어 주세요'); this.toast(await N.set(`${R}/refl/${this.u}`, t.slice(0, 200)) ? '칠판에 붙였어요' : '보내지 못했어요'); }
   }
   get st() { return this.S[this.D.st.i]; }
+  get grp() { return isGroup(this.D.meta); }
+  get seat() { return this.grp ? seatOf(this.D, this.u) : null; }
+  get g() { return this.st.g != null ? this.st.g : this.seat ? this.seat.g : null; }
+  get c() { return this.grp ? groupCase(this.D.meta, this.g) : this.c0 || (this.c0 = caseOf(this.D.meta)); }
+  get P() { return this.st.g == null ? '' : 'g' + this.st.g; }
   brief(s) { const me = this.me; return (this.D.briefs && this.D.briefs[s]) || {}; }
   render() {
     const D = this.D, r = this.root, me = this.me; if (!D.meta || !D.st) return;
-    if (!this.S) { this.c = caseOf(D.meta); this.S = stagesOf(D.meta.fmt, this.c); }
+    if (!this.S) this.S = stagesFor(D.meta);
     if (!me) { patch($('#sM', r), '<div class="box"><p>재판장이 역할을 정리하고 있어요. 다시 입장해 주세요.</p>' + btn('exit', '다시 입장하기', 'y') + '</div>'); return; }
     this.name = me.name;
+    if (me.role !== 'pro' && me.role !== 'con' && this.sideSub) { this.sideSub = null; if (this.sOff) this.sOff.forEach(f => f()); this.sOff = null; }
     if ((me.role === 'pro' || me.role === 'con') && this.sideSub !== me.role) { this.sideSub = me.role; if (this.sOff) this.sOff.forEach(f => f()); D.briefs = D.chat = null; this.sOff = [['briefs', 'briefs'], ['chat', 'chat']].map(([p, k]) => this.net.on(`${this.R}/${p}/${me.role}`, v => { this.D[k] = v; this.queue(); })); this.off.push(...this.sOff); }
     const s = this.st, c = this.c, team = me.role === 'pro' || me.role === 'con', sc = Object.assign({ pro: 0, con: 0 }, D.score);
     if (this.sid !== s.id) { this.sid = s.id; this.ck = ''; this.tab = 'do'; r.scrollTop = 0; if (r.id === 'app') scrollTo(0, 0); }
-    patch($('#sH', r), `<div class="me ${me.role}">${img(me.role === 'jury' ? 'judge' : me.role, {}, null, 1)}<div><b>${esc(me.name)}</b><span>${SIDE[me.role]}${team ? ' 변호인' : ''}</span></div></div><div class="now"><span>${esc(s.t)}</span><strong id="sTm"></strong></div>`);
-    patch($('#sN', r), [['do', '할 일'], ['ev', '증거품'], ['log', '법정 기록'], ['rule', '규칙']].map(([k, t]) => `<button type="button" data-a="tab" data-t="${k}" class="${this.tab === k ? 'on' : ''}">${t}</button>`).join(''));
-    const mine = this.S.filter(x => D.slots && D.slots[x.id] === this.u);
+    patch($('#sH', r), `<div class="me ${me.role}">${img(me.role === 'jury' ? 'judge' : me.role, {}, null, 1)}<div><b>${esc(me.name)}</b><span>${this.seat && team ? `${this.seat.g + 1}조 ` : ''}${SIDE[me.role]}${team ? ' 변호인' : ''}${this.seat && !team ? ` (우리 조는 ${this.seat.g + 1}조)` : ''}</span></div></div><div class="now"><span>${s.g == null ? '' : `${s.g + 1}조 `}${esc(s.t)}</span><strong id="sTm"></strong></div>`);
+    patch($('#sN', r), [['do', '할 일'], ['ev', '증거품'], ['log', '법정 기록'], ['rule', '하는 방법']].map(([k, t]) => `<button type="button" data-a="tab" data-t="${k}" class="${this.tab === k ? 'on' : ''}">${t}</button>`).join(''));
+    const mine = this.S.filter(x => D.slots && D.slots[x.id] === this.u && (x.g == null || x.g === this.g));
     let m = '', o = '', l = '';
     if (this.tab === 'ev') m = `<div class="box"><h2>증거품</h2><div class="evg">${c.ev.map((e, i) => evCard(e, i, 0, 'none')).join('') || '<p>직접 자료를 찾아 보세요.</p>'}</div><h2>AI 윤리 7대 원칙</h2><div class="prn">${PRINCIPLES.map(p => `<p><b>${p[0]}</b>${p[1]}</p>`).join('')}</div><small>${PRINCIPLE_SRC}</small></div>`;
-    else if (this.tab === 'rule') m = `<div class="box"><h2>재판 규칙</h2>${rulesHTML()}</div>`;
+    else if (this.tab === 'rule') m = `<div class="box"><h2>${SIDE[me.role]} 하는 방법</h2>${howCards(me.role)}<h2>재판 규칙</h2>${rulesHTML()}</div>`;
     else if (this.tab === 'log') m = `<div class="box">${this.record()}</div>`;
     else {
       const mot = `<div class="mot"><small>논제</small><b>${esc(c.motion)}</b></div>`;
-      if (s.k === 'lobby') {
+      if (s.k === 'lobby' && this.grp) {
+        const t = this.seat, M = D.meta;
+        m = `<div class="box"><h2>우리 조 고르기 <small>선생님이 정해 주면 저절로 들어가요</small></h2><div class="gs">${Array.from({ length: M.gn }, (_, g) => `<div class="g1"><h3>${g + 1}조</h3><p class="gm">${esc(groupCase(M, g).motion)}</p><div class="sd">${['pro', 'con'].map(x => { const n = seated(D, g, x).length, on = t && t.g === g && t.side === x; return `<button type="button" data-a="seat" data-v="${g}_${x}" class="${x} ${on ? 'on' : ''}">${SIDE[x]} ${n}/${M.gs / 2}</button>`; }).join('')}</div></div>`).join('')}</div></div><div class="box"><h2>우리 조 차례에는</h2>${howCards(team ? me.role : 'pro')}<h2>다른 조 차례에는 배심원</h2>${howCards('jury')}</div>`;
+      } else if (s.k === 'lobby') {
         const n = k => vals(D.members).filter(x => x.role === k).length;
         const desc = { pro: '논제가 맞다고 주장해요', con: '논제가 틀렸다고 주장해요', jury: '끝까지 듣고 판결해요', clerk: '질문과 답을 기록해요' };
-        m = `${mot}<div class="box"><h2>역할 고르기</h2><div class="roles">${Object.keys(SIDE).map(k => `<button type="button" data-a="role" data-r="${k}" class="role ${k} ${me.role === k ? 'on' : ''}">${img(k === 'jury' ? 'judge' : k, {}, null, 1)}<b>${SIDE[k]}</b><span>${desc[k]}</span><em>${n(k)}명</em></button>`).join('')}</div></div>${team ? `<div class="box"><h2>발언 칸 고르기 <small>한 사람 두 칸까지</small></h2><div class="slots">${slotsOf(this.S, me.role).map(x => { const u = D.slots && D.slots[x.id]; return `<button type="button" data-a="slot" data-s="${x.id}" class="slot ${u === this.u ? 'on' : u ? 'tk' : ''}"><b>${esc(x.short)}</b><span>${u === this.u ? '내가 맡음' : u && D.members[u] ? esc(D.members[u].name) : '비어 있음'}</span></button>`; }).join('')}</div><p class="sub">발언을 맡지 않아도 이의 제기와 작전 쪽지로 함께해요.</p></div>` : ''}`;
-      } else if (s.k === 'intro') m = `${mot}<div class="box ctr">${img('bot', {}, c.bot, 3)}<h2>${esc(c.title)}</h2><p>피고는 <b>${esc(c.job)} ${esc(c.name)}</b>. 칠판을 보며 사건을 들어 보세요.</p></div>`;
+        m = `${mot}<div class="box"><h2>역할 고르기</h2><div class="roles">${Object.keys(SIDE).filter(k => k !== 'clerk' || D.meta.fmt !== 'easy').map(k => `<button type="button" data-a="role" data-r="${k}" class="role ${k} ${me.role === k ? 'on' : ''}">${img(k === 'jury' ? 'judge' : k, {}, null, 1)}<b>${SIDE[k]}</b><span>${desc[k]}</span><em>${n(k)}명</em></button>`).join('')}</div></div>${team ? `<div class="box"><h2>발언 칸 고르기 <small>한 사람 두 칸까지</small></h2><div class="slots">${slotsOf(this.S, me.role).map(x => { const u = D.slots && D.slots[x.id]; return `<button type="button" data-a="slot" data-s="${x.id}" class="slot ${u === this.u ? 'on' : u ? 'tk' : ''}"><b>${esc(x.short)}</b><span>${u === this.u ? '내가 맡음' : u && D.members[u] ? esc(D.members[u].name) : '비어 있음'}</span></button>`; }).join('')}</div><p class="sub">발언을 맡지 않아도 이의 제기와 작전 쪽지로 함께해요.</p></div>` : ''}<div class="box"><h2>${SIDE[me.role]} 하는 방법</h2>${howCards(me.role)}</div>`;
+      } else if (s.k === 'intro') m = `${mot}<div class="box ctr">${img('bot', {}, c.bot, 3)}<h2>${esc(c.title)}</h2><p>피고는 <b>${esc(c.job)} ${esc(c.name)}</b>. 칠판을 보며 사건을 들어 보세요.</p></div><div class="box"><h2>이번 재판에서 나는 ${SIDE[me.role]}</h2>${howCards(me.role)}</div>`;
       else if (s.k === 'warm' || s.k === 'vote') { const w = s.k === 'warm' ? c.warm[s.q] : { q: c.motion, a: '찬성', b: '반대' }, k = s.id, v = this['v_' + k]; m = `<div class="box ctr"><small class="lead">${s.k === 'vote' ? '변론을 듣기 전, 지금 내 생각은?' : '정답은 없어요. 하나만 골라요'}</small><h2 class="big">${esc(w.q)}</h2><div class="pick2">${['a', 'b'].map(x => `<button type="button" data-a="vote" data-k="${k}" data-v="${x}" class="${x} ${v === x ? 'on' : ''}">${esc(w[x])}</button>`).join('')}</div>${v ? '<p class="sub">다른 쪽을 누르면 바꿀 수 있어요.</p>' : ''}</div>`; }
       else if ((s.k === 'prep' || s.k === 'huddle') && team) m = mot + this.prepHTML(mine);
       else if (s.k === 'prep' || s.k === 'huddle') m = `${mot}<div class="box"><h2>${me.role === 'jury' ? '이 쟁점을 살펴 들어요' : '기록할 준비를 해요'}</h2><ul class="iss">${c.issues.map(x => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span></li>`).join('')}</ul>${me.role === 'jury' ? '<p>증거품을 읽어 두고, 두 팀에게 물어볼 질문을 생각해 두세요. 배심원 질문 시간에 물어볼 수 있어요.</p>' : '<p>말한 그대로가 아니라 핵심만 한 문장으로 적으면 돼요.</p>'}</div>`;
-      else if (s.k === 'judge') { const j = D.jm || {}, v = this.v_post; m = `${me.role === 'jury' ? `<div class="box"><h2>쟁점 판정</h2><p class="sub">내 생각이 아니라 변론을 듣고 판단해요.</p>${c.issues.map((x, i) => `<div class="jr"><p><b>${esc(x[0])}</b>${esc(x[1])}</p><div class="pick2 s">${['pro', 'con'].map(w => `<button type="button" data-a="jud" data-k="i${i}" data-v="${w}" class="${w === 'pro' ? 'a' : 'b'} ${j['i' + i] === w ? 'on' : ''}">${SIDE[w]} 우세</button>`).join('')}</div></div>`).join('')}</div>` : ''}<div class="box ctr"><small class="lead">변론을 듣고 난 지금, 내 진짜 생각은?</small><h2>${esc(c.motion)}</h2><div class="pick2">${['a', 'b'].map(x => `<button type="button" data-a="vote" data-k="post" data-v="${x}" class="${x} ${v === x ? 'on' : ''}">${x === 'a' ? '찬성' : '반대'}</button>`).join('')}</div></div>`; }
+      else if (s.k === 'judge') { const j = D.jm || {}, P = this.P, v = this['v_' + P + 'post']; m = `${me.role === 'jury' ? `<div class="box"><h2>쟁점 판정</h2><p class="sub">내 생각이 아니라 변론을 듣고 판단해요.</p>${c.issues.map((x, i) => `<div class="jr"><p><b>${esc(x[0])}</b>${esc(x[1])}</p><div class="pick2 s">${['pro', 'con'].map(w => `<button type="button" data-a="jud" data-k="${P}i${i}" data-v="${w}" class="${w === 'pro' ? 'a' : 'b'} ${j[P + 'i' + i] === w ? 'on' : ''}">${SIDE[w]} 우세</button>`).join('')}</div></div>`).join('')}</div>` : ''}<div class="box ctr"><small class="lead">변론을 듣고 난 지금, 내 진짜 생각은?</small><h2>${esc(c.motion)}</h2><div class="pick2">${['a', 'b'].map(x => `<button type="button" data-a="vote" data-k="${P}post" data-v="${x}" class="${x} ${v === x ? 'on' : ''}">${x === 'a' ? '찬성' : '반대'}</button>`).join('')}</div></div>`; }
       else if (s.k === 'verdict') m = `<div class="box ctr">${img('judge', { open: 1 }, null, 3)}<h2>판결을 선고합니다</h2><p>칠판을 봐 주세요!</p></div>`;
       else if (s.k === 'refl') m = `<div class="box"><h2>나의 AI 윤리 원칙</h2><p>재판을 하며 든 생각을 한 줄로 남겨요. 칠판에는 이름 없이 보여요.</p><textarea id="rfx" rows="3" maxlength="200" placeholder="나는 인공지능을 쓸 때"></textarea>${btn('refl', D.rm ? '고쳐서 다시 붙이기' : '칠판에 붙이기', 'y')}</div><div class="box"><div class="prn">${PRINCIPLES.map(p => `<p><b>${p[0]}</b>${p[1]}</p>`).join('')}</div></div>`;
       else {
@@ -423,12 +536,14 @@ class Student {
         if (me.role === 'clerk') { const cx = s.k === 'cx', k = this.ck || (cx ? 'q' : 'n'); m += `<div class="box"><h2>기록하기</h2>${cx ? `<div class="seg">${[['q', '질문'], ['a', '답변']].map(([v, t]) => `<button type="button" data-a="ck" data-v="${v}" class="${k === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : !s.side ? `<div class="seg">${['pro', 'con'].map(v => `<button type="button" data-a="cs" data-v="${v}" class="${(this.cs || 'pro') === v ? 'on' : ''}">${SIDE[v]} 측 말</button>`).join('')}</div>` : ''}<textarea id="rcx" rows="3" maxlength="200" placeholder="핵심만 한 문장으로"></textarea>${btn('rec', '법정 화면에 올리기', 'y')}</div>`; }
         if (team) {
           const max = D.meta.obj, used = (D.cnt && D.cnt[me.role]) || 0, can = (s.k === 'free' || s.k === 'jq' || (s.k === 'sp' && s.side !== me.role) || s.k === 'cx');
-          if (can && !my) o = `<div class="box objb"><h2>이의 있음! <small>남은 횟수 ${Math.max(0, max - used)}번</small></h2>${D.obj ? `<p>재판장이 ${SIDE[D.obj.side]} 측의 이의를 살펴보고 있어요.</p>` : used >= max ? '<p>우리 팀의 이의를 모두 썼어요.</p>' : `<div class="ots">${OBJ_TYPES.map(([t, h]) => `<button type="button" data-a="ot" data-v="${esc(t)}" class="${this.ot === t ? 'on' : ''}"><b>${t}</b><span>${h}</span></button>`).join('')}</div><input id="obx" maxlength="200" placeholder="한 문장으로 이유 쓰기 (선택)">${btn('object', '이의 있음!', 'shoutb ' + me.role)}`}</div>`;
+          if (can && !my) o = `<div class="box objb"><h2>이의 있음! <small>남은 횟수 ${Math.max(0, max - used)}번</small></h2>${D.obj ? `<p>재판장이 ${SIDE[D.obj.side]} 측의 이의를 살펴보고 있어요.</p>` : used >= max ? '<p>우리 팀의 이의를 모두 썼어요.</p>' : `<div class="ots${D.meta.fmt === 'easy' ? ' e' : ''}">${(D.meta.fmt === 'easy' ? [0, 1, 4].map(i => OBJ_TYPES[i]) : OBJ_TYPES).map(([t, h]) => `<button type="button" data-a="ot" data-v="${esc(t)}" class="${this.ot === t ? 'on' : ''}"><b>${t}</b><span>${h}</span></button>`).join('')}</div><input id="obx" maxlength="200" placeholder="한 문장으로 이유 쓰기 (선택)">${btn('object', '이의 있음!', 'shoutb ' + me.role)}`}</div>`;
         }
       }
       if (team && s.k !== 'lobby' && !['intro', 'warm', 'vote', 'verdict', 'refl', 'judge'].includes(s.k)) l = `<div class="box"><h2>작전 쪽지 <small>우리 팀만 보여요</small></h2><div class="chat">${vals(D.chat).slice(-12).map(x => `<p class="${x.uid === this.u ? 'mine' : ''}"><b>${esc(x.name)}</b>${esc(x.text)}</p>`).join('') || '<p class="none">첫 쪽지를 남겨 보세요.</p>'}</div><div class="inl"><input id="chx" maxlength="200" placeholder="팀에게 알려 주기">${btn('chat', '보내기')}</div></div>`;
       else if (!team && ['sp', 'cx', 'free', 'jq'].includes(s.k)) l = `<div class="box">${this.record()}</div>`;
     }
+    if (D.obj && D.meta.judge === 'jury' && me.role === 'jury' && this.tab === 'do') { const k = 'o' + D.obj.id, v = this['v_' + k]; m = `<div class="box ctr turn"><small class="lead">배심원 투표</small><h2 class="big">이 이의, 맞는 말일까요?</h2><p><b>${SIDE[D.obj.side]} 측 ${esc(D.obj.name)}</b>${D.obj.type ? `<br>${esc(D.obj.type)}` : ''}${D.obj.text ? `: ${esc(D.obj.text)}` : ''}</p><div class="pick2">${[['a', '인정'], ['b', '기각']].map(([x, t]) => `<button type="button" data-a="vote" data-k="${esc(k)}" data-v="${x}" class="${x} ${v === x ? 'on' : ''}">${t}</button>`).join('')}</div></div>`; l = ''; }
+    if (this.tab === 'do') m = `<p class="todo"><em>지금 할 일</em>${esc(D.obj && D.meta.judge === 'jury' && me.role === 'jury' ? '이의를 인정할지 기각할지 고르세요.' : this.grp && s.k === 'lobby' ? '조를 고르거나, 선생님이 정해 줄 때까지 기다려요.' : this.grp && s.all && !this.seat ? '선생님께 조를 정해 달라고 말하세요.' : nowLine(s, me.role, mine.some(x => x.id === s.id), s.k === 'cx' && mine.some(x => x.id === s.to)))}</p>` + m;
     const fill = id => { const e = this.root.querySelector('#' + id); if (id === 'rfx') return D.rm || ''; const f = e && e.dataset.f; if (!f) return ''; if (f in this.drafts) return this.drafts[f]; const [slot, k] = f.split('.'); return this.brief(slot)[k] || ''; };
     patch($('#sM', r), m, fill); patch($('#sO', r), o); patch($('#sL', r), l, () => ''); this.tick();
   }
@@ -443,11 +558,12 @@ class Student {
       if (x.k === 'cx') return `<div class="box fm"><h2>${esc(x.short)}</h2><p class="sub">상대 팀에게 물어볼 질문이에요. "예, 아니요"로 답할 수 있으면 좋아요.</p>${[1, 2, 3].map(i => ta(x.id, 'q' + i, '질문 ' + i, i === 1 ? '~라고 하셨는데, 그렇다면 ~인가요?' : '이어서 물어볼 것')).join('')}</div>`;
       const L = { con: ['주장', '우리는 ~해야 한다고 생각합니다.', '이유', '왜냐하면 ~이기 때문입니다.'], reb: ['반박할 상대 주장', '상대 팀은 ~라고 했습니다.', '반박하는 이유', '하지만 ~이기 때문에 받아들일 수 없습니다.'], final: ['기억에 남길 한마디', '인공지능 시대에 우리가 지켜야 할 것은 ~입니다.', '이유', '오늘 재판에서 ~가 밝혀졌기 때문입니다.'] }[x.type];
       return `<div class="box fm"><h2>${esc(x.short)}</h2>${ta(x.id, 'c', L[0], L[1])}${ta(x.id, 'r', L[2], L[3], 3)}<p class="lb">증거품 고르기 <small>두 개까지</small></p><div class="evg">${c.ev.map((e, i) => evCard(e, i, ev.includes('' + i), 'pick').replace('data-i=', `data-s="${x.id}" data-i=`)).join('')}</div>${ta(x.id, 'x', '근거 덧붙이기', '이 증거가 왜 우리 주장을 뒷받침하나요? 직접 찾은 자료는 출처도 써요.')}<p class="lb">관련된 AI 윤리 원칙</p><div class="chips">${PRINCIPLES.map(p => `<button type="button" data-a="prin" data-s="${x.id}" data-v="${p[0]}" class="${b.p === p[0] ? 'on' : ''}">${p[0]}</button>`).join('')}</div></div>`; }).join('');
-    const mates = slotsOf(this.S, role).filter(x => !mine.includes(x)).map(x => { const b = this.brief(x.id), u = D.slots && D.slots[x.id]; return `<p><b>${esc(x.short)} ${u && D.members[u] ? esc(D.members[u].name) : ''}</b>${esc([b.c, b.r, b.q1, b.q2, b.q3].filter(Boolean).join(' ')) || '<i>아직 준비 중</i>'}</p>`; }).join('');
-    const free = slotsOf(this.S, role).filter(x => this.S.indexOf(x) > D.st.i && !(D.slots && D.slots[x.id] && D.members[D.slots[x.id]]));
+    const mates = slotsOf(this.S, role, this.grp ? this.g : null).filter(x => !mine.includes(x)).map(x => { const b = this.brief(x.id), u = D.slots && D.slots[x.id]; return `<p><b>${esc(x.short)} ${u && D.members[u] ? esc(D.members[u].name) : ''}</b>${esc([b.c, b.r, b.q1, b.q2, b.q3].filter(Boolean).join(' ')) || '<i>아직 준비 중</i>'}</p>`; }).join('');
+    const free = slotsOf(this.S, role, this.grp ? this.g : null).filter(x => this.S.indexOf(x) > D.st.i && !(D.slots && D.slots[x.id] && D.members[D.slots[x.id]]));
     const open = free.length && mine.length < 2 ? `<div class="box"><h2>비어 있는 발언 칸 <small>지금 맡을 수 있어요</small></h2><div class="slots">${free.map(x => `<button type="button" data-a="slot" data-s="${x.id}" class="slot"><b>${esc(x.short)}</b><span>내가 맡기</span></button>`).join('')}</div></div>` : '';
-    const ask = c[role === 'pro' ? 'qPro' : 'qCon'];
-    return `${open}${forms || '<div class="box"><h2>작전 지원</h2><p>증거품을 읽고, 발언을 맡은 친구에게 쓸 만한 이유와 증거를 쪽지로 알려 주세요.</p></div>'}${ask.length ? `<div class="box"><h2>상대가 이렇게 물을지도 몰라요</h2><ul class="qs">${ask.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}<div class="box"><h2>우리 팀 작전판</h2><div class="mates">${mates}</div></div>`;
+    const ask = c[role === 'pro' ? 'qPro' : 'qCon'], seeds = c[role] || [], easy = D.meta.fmt === 'easy';
+    const hint = seeds.length ? `<div class="box"><div class="hh"><h2>막히면 눌러요</h2>${btn('hint', this.hint ? '힌트 닫기' : '힌트 보기')}</div>${this.hint ? `<p class="sub">그대로 베끼지 말고 내 말로 바꿔 쓰세요. 이유는 직접 생각해 봐요.</p><ul class="qs">${seeds.map(x => `<li><b>${esc(x.c)}</b><br>어울리는 증거품: ${esc(c.ev[x.e].t)}</li>`).join('')}</ul>` : ''}</div>` : '';
+    return `${open}${forms || '<div class="box"><h2>이의 담당</h2><p>상대가 할 말을 예상해 보고, 이의를 제기할 점을 아래 쪽지에 써 두세요. 발언을 맡은 친구에게 쓸 만한 증거품도 알려 주세요.</p></div>'}${hint}${ask.length ? `<div class="box"><h2>상대가 이렇게 물을지도 몰라요</h2><ul class="qs">${ask.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}<div class="box"><h2>우리 팀 작전판</h2><div class="mates">${mates}</div></div>`;
   }
 }
 
@@ -455,26 +571,30 @@ class Student {
    체험 재판: 가상의 학생들
    ===================================================================== */
 class Demo {
-  constructor(code, c, fmt) { this.R = 'rooms/' + code; this.c = c; this.S = stagesOf(fmt, c); this.names = ['1 김하늘', '2 이도윤', '3 박서연', '4 정민준', '5 최지우', '6 윤아린', '7 한예준', '8 강수아', '9 오유나', '10 신주원', '11 임채원', '12 조은호', '13 문가온', '14 배시우', '15 서다인']; this.role = i => i < 4 ? 'pro' : i < 8 ? 'con' : i === 8 ? 'clerk' : 'jury'; this.tm = []; }
+  constructor(code, m) { this.R = 'rooms/' + code; this.m = m; this.S = stagesFor(m); this.n = isGroup(m) ? Math.min(28, m.gn * m.gs) : 15; this.tm = []; }
+  name(i) { return `${i + 1} ${['김하늘', '이도윤', '박서연', '정민준', '최지우', '윤아린', '한예준', '강수아', '오유나', '신주원', '임채원', '조은호', '문가온', '배시우', '서다인', '권유진', '남도현', '노은서', '류지호', '민채린', '백승우', '손나은', '안태오', '양서윤', '장하준', '전소율', '차은결', '홍시온'][i]}`; }
   net(i) { return Local.as('demo' + i); }
-  views() { return [['demo0', '찬성'], ['demo4', '반대'], ['demo9', '배심원'], ['demo8', '속기사']]; }
+  views(B) { const M = ents(B.D.members), f = r => (M.find(([, m]) => m.role === r) || [])[0]; return ['pro', 'con', 'jury', 'clerk'].map(r => [f(r), SIDE[r]]).filter(x => x[0]); }
   async seed() {
-    const N = this.net(0), t = Date.now();
-    for (let i = 0; i < 15; i++) await N.set(`${this.R}/members/demo${i}`, { name: this.names[i], role: this.role(i), t: t + i });
-    for (const [side, b] of [['pro', 0], ['con', 4]]) { slotsOf(this.S, side).forEach((s, i) => N.set(`${this.R}/slots/${s.id}`, 'demo' + (b + i % 4))); }
+    const N = this.net(0), t = Date.now(), easy = this.m.fmt === 'easy';
+    for (let i = 0; i < this.n; i++) await N.set(`${this.R}/members/demo${i}`, { name: this.name(i), role: isGroup(this.m) ? 'jury' : i < 4 ? 'pro' : i < 8 ? 'con' : i === 8 && !easy ? 'clerk' : 'jury', t: t + i });
+    if (!isGroup(this.m)) for (const [side, b] of [['pro', 0], ['con', 4]]) slotsOf(this.S, side).forEach((s, i) => N.set(`${this.R}/slots/${s.id}`, 'demo' + (b + i % 4)));
+    else { let i = 0; for (let r = 0; r < this.m.gs / 2; r++) for (let g = 0; g < this.m.gn; g++) for (const side of ['pro', 'con']) if (i < this.n) await N.set(`${this.R}/slots/${seatKey(g, side, r)}`, 'demo' + i++); }
   }
   stage(s, B) {
-    this.tm.forEach(clearTimeout); this.tm = []; const N = this.net(0), R = this.R, c = this.c, say = (ms, f) => this.tm.push(setTimeout(() => B.alive && f(), ms)), rnd = p => Math.random() < p, human = i => this.watching === 'demo' + i;
-    const all = Array.from({ length: 15 }, (_, i) => i).filter(i => !human(i));
-    if (s.k === 'warm' || s.k === 'vote') all.forEach(i => say(700 + Math.random() * 6000, () => N.set(`${R}/votes/${s.id}/demo${i}`, rnd(s.k === 'vote' ? .55 : .5) ? 'a' : 'b')));
-    if (s.k === 'prep') ['pro', 'con'].forEach(side => slotsOf(this.S, side).forEach((x, i) => { const u = side === 'pro' ? i % 4 : 4 + i % 4; if (human(u)) return; const A = c[side], a = A[i % Math.max(1, A.length)], q = c[side === 'pro' ? 'qCon' : 'qPro']; say(1200 + i * 900, () => N.set(`${R}/briefs/${side}/${x.id}`, x.k === 'cx' ? { q1: q[0] || '근거가 무엇인가요?', q2: q[1] || null } : x.type === 'final' ? { c: side === 'pro' ? '두려워서 멈추기보다, 규칙을 만들며 함께 나아가야 합니다.' : '할 수 있다고 해서 모두 해도 되는 것은 아닙니다.', r: '오늘 증거들이 그것을 보여 주었습니다.', p: PRINCIPLES[side === 'pro' ? 3 : 0][0] } : a ? { c: a.c, r: a.r, ev: '' + a.e, p: PRINCIPLES[a.p][0] } : { c: '논제에 대한 우리 팀의 주장입니다.', r: '여러 이유가 있습니다.' })); }));
-    if (s.k === 'sp' && s.type === 'con') { const a = c[s.side][+s.id.slice(-1) - 1]; const u = B.D.slots[s.id]; if (a && this.watching !== u) say(5000, () => N.set(`${R}/cue`, { id: 'd' + Date.now(), uid: u, name: B.owner(s.id), side: s.side, i: a.e, t: Date.now() })); }
-    if (s.id === 'cons2' || s.id === 'pros1') say(11000, () => { const side = OTHER[s.side], i = side === 'pro' ? 2 : 6; if (!B.D.obj) N.claim(`${R}/obj`, { id: 'd' + Date.now(), uid: 'demo' + i, name: this.names[i], side, type: '지나친 일반화', text: '모든 경우에 그렇다고 말할 근거가 있나요?', t: Date.now() }); });
-    if (s.k === 'cx' && !human(8)) { const q = c[s.side === 'pro' ? 'qCon' : 'qPro']; [['q', q[0]], ['a', '상황에 따라 다르지만, 기준은 미리 정해야 한다고 생각합니다.'], ['q', q[1]]].forEach(([k, t], i) => t && say(2500 + i * 4000, () => N.push(`${R}/log`, { k, st: s.id, side: k === 'q' ? s.side : OTHER[s.side], uid: 'demo8', name: B.owner(k === 'q' ? s.id : s.to), text: t, t: Date.now() }))); }
-    if (s.k === 'free' && !human(8)) [['pro', '사람도 실수합니다. 그래서 기준이 더 필요합니다.'], ['con', '기준을 만든 사람이 틀렸다면 모두가 피해를 봅니다.']].forEach(([side, t], i) => say(3500 + i * 4500, () => N.push(`${R}/log`, { k: 'n', st: s.id, side, uid: 'demo8', name: SIDE[side] + ' 측', text: t, t: Date.now() })));
-    if (s.k === 'jq') [[10, '두 팀이 모두 동의할 수 있는 규칙은 무엇인가요?'], [12, '10년 뒤에도 같은 주장을 하실 건가요?']].forEach(([i, t], n) => !human(i) && say(2000 + n * 2500, () => N.push(`${R}/log`, { k: 'jq', st: 'jq', uid: 'demo' + i, name: this.names[i], text: t, t: Date.now() })));
-    if (s.k === 'judge') { all.forEach(i => say(500 + Math.random() * 6000, () => { N.set(`${R}/votes/post/demo${i}`, rnd(.45) ? 'a' : 'b'); if (i > 8) c.issues.forEach((_, k) => N.set(`${R}/judge/demo${i}/i${k}`, rnd([.35, .65, .42][k % 3]) ? 'pro' : 'con')); })); }
-    if (s.k === 'refl') ['AI의 답을 그대로 믿지 않고 한 번 더 확인하겠다.', '친구의 얼굴이나 정보를 허락 없이 AI에 넣지 않겠다.', '누군가 불리해지지 않는지 먼저 살펴보겠다.', 'AI를 썼으면 썼다고 솔직하게 말하겠다.', '마지막 결정은 내가 책임지겠다.'].forEach((t, i) => say(1200 + i * 1100, () => N.set(`${R}/refl/demo${i + 9 > 14 ? i : i + 9}`, t)));
+    this.tm.forEach(clearTimeout); this.tm = []; const N = this.net(0), R = this.R, P = s.g == null ? '' : 'g' + s.g, c = B.c, say = (ms, f) => this.tm.push(setTimeout(() => B.alive && f(), ms)), rnd = p => Math.random() < p, human = u => this.watching === u, who = r => B.mem(r).map(x => x[0]).filter(u => !human(u)), nm = u => B.D.members[u].name, clerk = B.mem('clerk')[0];
+    const all = Object.keys(B.D.members).filter(u => !human(u)), at = (L, f) => L.forEach(u => say(600 + Math.random() * 6000, () => f(u)));
+    if (s.k === 'warm' || s.k === 'vote') at(all, u => N.set(`${R}/votes/${s.id}/${u}`, rnd(.5) ? 'a' : 'b'));
+    if (s.k === 'prep') say(300, () => this.S.filter(x => x.k === 'sp' || x.k === 'cx').forEach((x, i) => { const u = B.D.slots && B.D.slots[x.id]; if (!u || human(u)) return; const C = x.g == null ? c : groupCase(this.m, x.g), A = C[x.side], a = A[(+x.id.slice(-1) - 1) % Math.max(1, A.length)], q = C[x.side === 'pro' ? 'qCon' : 'qPro']; say(700 + i * 450, () => N.set(`${R}/briefs/${x.side}/${x.id}`, x.k === 'cx' ? { q1: q[0] || '근거가 무엇인가요?', q2: q[1] || null } : x.type === 'final' ? { c: x.side === 'pro' ? '두려워서 멈추기보다, 규칙을 만들며 함께 나아가야 합니다.' : '할 수 있다고 해서 모두 해도 되는 것은 아닙니다.', r: '오늘 증거들이 그것을 보여 주었습니다.' } : a ? { c: a.c, r: a.r, ev: '' + a.e, p: PRINCIPLES[a.p][0] } : { c: '논제에 대한 우리 팀의 주장입니다.', r: '여러 이유가 있습니다.' })); }));
+    const obj = (ms, side, type, text) => say(ms, () => { const u = who(side).pop(); if (u && !B.D.obj) N.claim(`${R}/obj`, { id: 'd' + Date.now(), uid: u, name: nm(u), side, type, text, t: Date.now() }).then(ok => ok && B.byJury && who('jury').forEach(x => say(800 + Math.random() * 6000, () => B.D.obj && N.set(`${R}/votes/o${B.D.obj.id}/${x}`, rnd(.6) ? 'a' : 'b')))); });
+    if (s.k === 'sp' && s.type === 'con') { const a = c[s.side][+s.id.slice(-1) - 1], u = B.D.slots && B.D.slots[s.id]; if (a && u && !human(u)) say(5000, () => N.set(`${R}/cue`, { id: 'd' + Date.now(), uid: u, name: B.owner(s.id), side: s.side, i: a.e, t: Date.now() })); }
+    if (/(cons2|pros1)$/.test(s.id)) obj(11000, OTHER[s.side], '근거 부족', '모든 경우에 그렇다고 말할 근거가 있나요?');
+    const note = (ms, o) => say(ms, () => N.push(`${R}/log`, Object.assign({ st: s.id, uid: clerk ? clerk[0] : 'demo0', t: Date.now() }, o)));
+    if (s.k === 'cx' && clerk && !human(clerk[0])) { const q = c[s.side === 'pro' ? 'qCon' : 'qPro']; [['q', q[0]], ['a', '상황에 따라 다르지만, 기준은 미리 정해야 한다고 생각합니다.'], ['q', q[1]]].forEach(([k, t], i) => t && note(2500 + i * 4000, { k, side: k === 'q' ? s.side : OTHER[s.side], name: B.owner(k === 'q' ? s.id : s.to), text: t })); }
+    if (s.k === 'free' && clerk && !human(clerk[0])) [['pro', '사람도 실수합니다. 그래서 기준이 더 필요합니다.'], ['con', '기준을 만든 사람이 틀렸다면 모두가 피해를 봅니다.']].forEach(([side, t], i) => note(3500 + i * 4500, { k: 'n', side, name: SIDE[side] + ' 측', text: t }));
+    if (s.k === 'jq') who('jury').slice(0, 2).forEach((u, i) => say(2000 + i * 2500, () => N.push(`${R}/log`, { k: 'jq', st: s.id, uid: u, name: nm(u), text: ['두 팀이 모두 동의할 수 있는 규칙은 무엇인가요?', '10년 뒤에도 같은 주장을 하실 건가요?'][i], t: Date.now() })));
+    if (s.k === 'judge') { at(all, u => N.set(`${R}/votes/${P}post/${u}`, rnd(.45) ? 'a' : 'b')); at(who('jury'), u => c.issues.forEach((_, k) => N.set(`${R}/judge/${u}/${P}i${k}`, rnd([.35, .65, .42][k % 3]) ? 'pro' : 'con'))); }
+    if (s.k === 'refl') ['AI의 답을 그대로 믿지 않고 한 번 더 확인하겠다.', '친구의 얼굴이나 정보를 허락 없이 AI에 넣지 않겠다.', '누군가 불리해지지 않는지 먼저 살펴보겠다.', 'AI를 썼으면 썼다고 솔직하게 말하겠다.', '마지막 결정은 내가 책임지겠다.'].forEach((t, i) => all[i] && say(1200 + i * 1100, () => N.set(`${R}/refl/${all[i]}`, t)));
   }
 }
 
@@ -504,13 +624,19 @@ const App = (() => {
       } catch (err) { msg('연결하지 못했어요. 인터넷을 확인하고 다시 눌러 주세요.'); }
     };
   }
-  let pick = { case: 'trolley', fmt: 'quick', obj: 3 };
+  let pick = { case: 'trolley', fmt: 'easy', obj: 3, way: 'all', gn: 5, gs: 6, gc: CASES.map(c => c.id), judge: 'teacher' };
   function setup(demo) {
     shut(); document.body.className = 'setup'; const cs = store.get('custom', null);
     const all = [...CASES, ...(cs ? [customCase(cs)] : [])];
+    const grp = pick.fmt === 'easy' && pick.way === 'group', seg = (a, L, cur) => `<div class="fm2 n${L.length}">${L.map(([v, t, d]) => `<button type="button" class="${String(cur) === String(v) ? 'on' : ''}" data-a="${a}" data-i="${v}" aria-pressed="${String(cur) === String(v)}"><b>${t}</b>${d ? `<span>${d}</span>` : ''}</button>`).join('')}</div>`;
+    const hrs = Math.ceil(pick.gn / 2);
     root.innerHTML = `<div class="set"><header><h1>${demo ? '체험 재판' : '재판 준비'}</h1>${btn('home', '처음으로')}</header>
-<h2>어떤 사건을 다룰까요?</h2><div class="cases">${all.map(c => `<button type="button" class="cs ${pick.case === c.id ? 'on' : ''}" data-a="case" data-i="${c.id}" aria-pressed="${pick.case === c.id}">${img('bot', {}, c.bot, 2)}<span class="tag">${esc(c.tag)}</span><b>${esc(c.title)}</b><span class="d">${esc(c.motion)}</span></button>`).join('')}${demo ? '' : `<button type="button" class="cs new" data-a="new"><strong>+</strong><b>${cs ? '우리 반 사건 고치기' : '사건 직접 만들기'}</b><span class="d">원하는 논제와 쟁점으로 재판을 열어요</span></button>`}</div>
-<div class="opts"><div><h2>재판 방식</h2><div class="fm2">${ents(FMT).map(([k, f]) => `<button type="button" class="${pick.fmt === k ? 'on' : ''}" data-a="fmt" data-i="${k}"><b>${f[0]} <small>${f[1]}</small></b><span>${f[2]}</span></button>`).join('')}</div></div><div><h2>팀마다 이의 횟수</h2><div class="fm2 n">${[2, 3, 5].map(n => `<button type="button" class="${pick.obj === n ? 'on' : ''}" data-a="on" data-i="${n}"><b>${n}번</b></button>`).join('')}</div></div></div>
+<h2>선생님용 하는 방법</h2>${teachHow}
+<h2>재판 방식</h2>${seg('fmt', ents(FMT).map(([k, f]) => [k, `${f[0]} <small>${f[1]}</small>`, f[2]]), pick.fmt)}
+${pick.fmt === 'easy' ? `<h2>누가 변호를 하나요?</h2>${seg('way', [['all', '반 전체가 재판 하나', '찬성 약 30%, 반대 약 30%, 나머지 배심원. 준비까지 2시간'], ['group', '조별로 돌아가며', '한 조가 재판하면 나머지는 모두 배심원. 한 시간에 2조']], pick.way)}` : ''}
+<div class="opts"><div><h2>이의 판정은 누가?</h2>${seg('judge', [['teacher', '선생님', '인정과 기각을 직접 눌러요'], ['jury', '배심원', '투표로 정하고 결과만 확인해요']], pick.judge)}</div><div><h2>팀마다 이의 횟수</h2>${seg('on', [[2, '2번'], [3, '3번'], [5, '5번']], pick.obj)}</div></div>
+${grp ? `<div class="opts"><div><h2>조 수</h2>${seg('gn', [2, 3, 4, 5, 6, 7].map(n => [n, n + '조']), pick.gn)}</div><div><h2>한 조 인원</h2>${seg('gs', [4, 6, 8].map(n => [n, n + '명']), pick.gs)}</div></div><p class="sub c">조별 준비 1시간 + 재판 ${hrs}시간, 모두 <b>${hrs + 1}시간</b>쯤 걸려요. 인원이 모자란 조는 그대로 진행돼요.</p>
+<h2>조마다 다룰 사건</h2><div class="gs">${Array.from({ length: pick.gn }, (_, g) => `<div class="g1"><h3>${g + 1}조</h3>${img('bot', {}, all.find(c => c.id === pick.gc[g]).bot, 1.5)}<select data-gc="${g}" aria-label="${g + 1}조 사건">${all.map(c => `<option value="${c.id}" ${pick.gc[g] === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select><p class="gm">${esc(all.find(c => c.id === pick.gc[g]).motion)}</p></div>`).join('')}</div>${demo ? '' : `<div class="row ctr2">${btn('new', cs ? '우리 반 사건 고치기' : '사건 직접 만들기')}</div>`}` : `<h2>어떤 사건을 다룰까요?</h2><div class="cases">${all.map(c => `<button type="button" class="cs ${pick.case === c.id ? 'on' : ''}" data-a="case" data-i="${c.id}" aria-pressed="${pick.case === c.id}">${img('bot', {}, c.bot, 2)}<span class="tag">${esc(c.tag)}</span><b>${esc(c.title)}</b><span class="d">${esc(c.motion)}</span></button>`).join('')}${demo ? '' : `<button type="button" class="cs new" data-a="new"><strong>+</strong><b>${cs ? '우리 반 사건 고치기' : '사건 직접 만들기'}</b><span class="d">원하는 논제와 쟁점으로 재판을 열어요</span></button>`}</div>`}
 <div class="start">${demo ? btn('startdemo', '체험 재판 열기', 'y') : `${btn('startnet', '학생 노트북과 함께', 'y', Fire.ready() ? '' : 'disabled')}${btn('startsolo', '칠판만으로 진행')}`}</div>${!demo && !Fire.ready() ? '<p class="sub c">이 화면은 미리 보기예요. 학생 노트북과 함께하려면 <a href="https://jyc0333-cloud.github.io/ai-court/" target="_blank" rel="noopener">jyc0333-cloud.github.io/ai-court</a>에서 열어 주세요.</p>' : ''}<p class="msg sub c" role="status"></p><div id="hx"></div></div>`; setup.demo = demo;
   }
   function maker() {
@@ -518,17 +644,17 @@ const App = (() => {
     $('#m1').value = s.motion || ''; $('#m2').value = s.title || ''; $('#m3').value = s.name || ''; $('#m4').value = s.desc || ''; $('#m5').value = (s.issues || []).join(', ');
     $('#mk').onsubmit = e => { e.preventDefault(); const is = $('#m5').value.split(',').map(x => x.trim()).filter(Boolean).slice(0, 3); store.set('custom', { motion: $('#m1').value.trim(), title: $('#m2').value.trim(), name: $('#m3').value.trim(), desc: $('#m4').value.trim(), issues: is.length ? is : ['이익', '위험', '책임'] }); pick.case = 'custom'; setup(false); };
   }
-  const meta = net => ({ owner: net.uid, case: pick.case, fmt: pick.fmt, obj: pick.obj, created: net.now(), live: net.now(), custom: pick.case === 'custom' ? store.get('custom', null) : null });
+  const meta = net => ({ owner: net.uid, case: pick.case, fmt: pick.fmt, obj: pick.obj, judge: pick.judge, way: pick.fmt === 'easy' ? pick.way : 'all', gn: pick.gn, gs: pick.gs, gc: pick.gc.slice(0, pick.gn).join(','), created: net.now(), live: net.now(), custom: pick.case === 'custom' || pick.gc.includes('custom') ? store.get('custom', null) : null });
   const fresh = m => ({ meta: m, st: { i: 0, run: false, dur: 0, left: 0 }, score: { pro: 0, con: 0 }, cnt: { pro: 0, con: 0 } });
   function board(net, code, opt) { shut(); scrollTo(0, 0); document.body.className = 'bd'; view = new Board(root, net, code, Object.assign({ exit: async () => { await net.set('rooms/' + code, null); Local.forget('aicourt-solo'); store.set('room', null); if (Snd.music) Snd.bgm(); home(); } }, opt)); }
   async function start(kind) {
     if (kind === 'solo') { Local.reset(); Local.persist('aicourt-solo'); const n = Local.as('teacher'); await n.set('rooms/0000', fresh(meta(n))); board(n, '0000'); }
-    if (kind === 'demo') { Local.reset(); const n = Local.as('teacher'), m = meta(n), d = new Demo('2027', caseOf(m), m.fmt); await n.set('rooms/2027', fresh(m)); await d.seed(); board(n, '2027', { demo: d, preview: u => preview(d, u) }); }
+    if (kind === 'demo') { Local.reset(); const n = Local.as('teacher'), m = meta(n), d = new Demo('2027', m); await n.set('rooms/2027', fresh(m)); await d.seed(); board(n, '2027', { demo: d, preview: u => preview(d, u) }); }
     if (kind === 'net') { $('.msg').textContent = '법정을 여는 중이에요'; try { const n = await Fire.start(); for (let k = 0; k < 12; k++) { const code = String(1000 + Math.floor(Math.random() * 9000)); if (await n.set('rooms/' + code, fresh(meta(n)))) { store.set('room', code); return board(n, code); } } throw 0; } catch (e) { $('.msg').textContent = '연결하지 못했어요. 인터넷을 확인하거나 칠판만으로 진행해 주세요.'; } }
   }
-  let pv = null;
+  let pv = null; const Local_name = u => (view && view.D.members[u] ? view.D.members[u].name : '');
   function preview(d, u) {
-    d.watching = u; const el = document.createElement('div'); el.className = 'phone'; el.innerHTML = `<div class="lap"><div class="lh"><b>${esc(d.views().find(x => x[0] === u)[1])} 학생 화면</b><button type="button" class="b">닫기</button></div><div class="lb2"></div></div>`; document.body.appendChild(el);
+    d.watching = u; const el = document.createElement('div'); el.className = 'phone'; el.innerHTML = `<div class="lap"><div class="lh"><b>${esc(Local_name(u))} 학생 화면</b><button type="button" class="b">닫기</button></div><div class="lb2"></div></div>`; document.body.appendChild(el);
     pv = new Student($('.lb2', el), Local.as(u), '2027'); $('.lh button', el).onclick = () => { pv.close(); pv = null; d.watching = ''; el.remove(); };
   }
   function askResume(t, go) { root.insertAdjacentHTML('beforeend', `<div class="veil" id="rs"><div class="sheet"><h2>진행하던 재판이 있어요</h2><p class="sub">${t}</p><div class="row end"><button type="button" class="b" id="rn">새로 시작</button><button type="button" class="b y" id="ry">이어서 하기</button></div></div></div>`); $('#rn').onclick = () => { $('#rs').remove(); Local.forget('aicourt-solo'); store.set('room', null); }; $('#ry').onclick = go; }
@@ -538,8 +664,9 @@ const App = (() => {
   }
   root.addEventListener('click', e => {
     if (view) return; const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; const i = b.dataset.i;
-    ({ join: () => joinBox(), teach, demo: () => setup(true), home, new: maker, mx: () => $('#hx').innerHTML = '', case: () => { pick.case = i; reset(); }, fmt: () => { pick.fmt = i; reset(); }, on: () => { pick.obj = +i; reset(); }, startdemo: () => start('demo'), startsolo: () => start('solo'), startnet: () => start('net') }[b.dataset.a] || (() => { }))();
+    ({ join: () => joinBox(), teach, demo: () => setup(true), home, new: maker, mx: () => $('#hx').innerHTML = '', case: () => { pick.case = i; reset(); }, fmt: () => { pick.fmt = i; reset(); }, way: () => { pick.way = i; reset(); }, judge: () => { pick.judge = i; reset(); }, gn: () => { pick.gn = +i; reset(); }, gs: () => { pick.gs = +i; reset(); }, on: () => { pick.obj = +i; reset(); }, startdemo: () => start('demo'), startsolo: () => start('solo'), startnet: () => start('net') }[b.dataset.a] || (() => { }))();
   });
+  root.addEventListener('change', e => { const g = e.target.dataset.gc; if (view || g == null) return; pick.gc[+g] = e.target.value; reset(); });
   const reset = () => { const y = scrollY; setup(setup.demo); scrollTo(0, y); };
   home();
   // 링크 모음에서 바로 여는 주소: #teacher, #demo
