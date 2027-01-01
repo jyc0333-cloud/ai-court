@@ -267,7 +267,7 @@ class Board {
   }
   async showBest() {
     const D = this.D, P = this.P, o = { t: Date.now() }; for (const x of ['pro', 'con']) { const w = bestOf(D, x, P).win; if (w.length) { o[x] = w.map(u => D.members[u].name); o[x + 'u'] = w; } }
-    await this.net.set(this.R + '/pub/best' + P, o); this.gavel = performance.now() - this.t0; Snd.gavel(); setTimeout(() => Snd.win(), 400);
+    await this.net.set(this.R + '/pub/best' + P, o); this.gavel = performance.now() - this.t0; Snd.gavel3(); setTimeout(() => Snd.win(), 1350);
   }
   // 전체 채팅을 모아서 모두가 볼 수 있는 곳에 올려요. 지운 말은 여기서도 사라져요
   relay() {
@@ -292,7 +292,7 @@ class Board {
     if (D.st.i !== this.lastI) { this.lastI = D.st.i; }
   }
   cutin(o) {
-    Snd.objection(); this.objT = Date.now() + 20000; this.objDone = 0;
+    Snd.objection(o.side); this.objT = Date.now() + 20000; this.objDone = 0;
     $('#cut', this.root).innerHTML = `<div class="cut ${o.side}" role="dialog" aria-label="이의 제기"><div class="rays"></div><div class="who">${img(o.side, { angry: 1, open: 1, point: 1 }, null, 1)}</div><div class="shout">이의 있음!</div><div class="why" id="why"></div></div>`;
     const i = $('#cut img', this.root); i.removeAttribute('width'); i.removeAttribute('height'); this.why(o);
   }
@@ -329,7 +329,7 @@ class Board {
   }
   reveal() {
     this.vs = 0; this.revealing = 1; const n = this.c.issues.length; Snd.drum();
-    const step = () => { if (!this.alive || this.st.k !== 'verdict') return; this.vs++; this.render(); if (this.vs <= n) { Snd.ok(); this.vt = setTimeout(() => { if (this.vs === n) Snd.drum(); step(); }, this.vs === n ? 1700 : 1300); } else { this.revealing = 0; this.gavel = performance.now() - this.t0; Snd.gavel(); setTimeout(() => Snd.win(), 600); } };
+    const step = () => { if (!this.alive || this.st.k !== 'verdict') return; this.vs++; this.render(); if (this.vs <= n) { Snd.ok(); this.vt = setTimeout(() => { if (this.vs === n) Snd.drum(); step(); }, this.vs === n ? 1700 : 1300); } else { this.revealing = 0; this.gavel = performance.now() - this.t0; Snd.gavel3(); setTimeout(() => Snd.win(), 1350); } };
     this.vt = setTimeout(step, 1500); this.render();
   }
   async act(a, d = {}) {
@@ -341,7 +341,7 @@ class Board {
       case 'run': if (!this.st.m || D.obj) return; if (D.st.run) N.update(R + '/st', { run: false, left: this.left(), end: null }); else { const l = D.st.left > 0 ? D.st.left : 30000; N.update(R + '/st', { run: true, end: N.now() + l, dur: Math.max(l, D.st.dur) }); } break;
       case 'more': if (!this.st.m) return; { const l = Math.max(0, this.left()) + 30000; this.warned = 0; N.update(R + '/st', D.st.run ? { end: N.now() + l, dur: Math.max(D.st.dur, l) } : { left: l, dur: Math.max(D.st.dur, l) }); } break;
       case 'obj': if (D.obj) return; N.set(R + '/obj', { id: 'T' + Date.now(), uid: N.uid, name: '', side: d.s, type: '', text: '', t: N.now() }); break;
-      case 'rule': { const o = D.obj; if (!o) return; const ok = !!d.ok; await this.log({ k: 'obj', side: o.side, uid: o.uid, name: o.name, type: o.type, text: o.text, ok }); if (ok) await this.add(o.side, 10); const c = Object.assign({ pro: 0, con: 0 }, D.cnt); c[o.side]++; await N.set(R + '/cnt', c); const held = D.st.held; await N.update(R, { obj: null }); if (held) await N.update(R + '/st', { run: true, end: N.now() + D.st.left, held: null }); this.gavel = performance.now() - this.t0; ok ? Snd.ok() : Snd.no(); this.banner(ok ? `이의를 인정합니다. ${SIDE[o.side]} 측 +10` : '이의를 기각합니다.', ok ? o.side : ''); break; }
+      case 'rule': { const o = D.obj; if (!o) return; const ok = !!d.ok; await this.log({ k: 'obj', side: o.side, uid: o.uid, name: o.name, type: o.type, text: o.text, ok }); if (ok) await this.add(o.side, 10); const c = Object.assign({ pro: 0, con: 0 }, D.cnt); c[o.side]++; await N.set(R + '/cnt', c); const held = D.st.held; await N.update(R, { obj: null }); if (held) await N.update(R + '/st', { run: true, end: N.now() + D.st.left, held: null }); this.gavel = performance.now() - this.t0; Snd.gavel(); setTimeout(() => ok ? Snd.ok() : Snd.no(), 620); this.banner(ok ? `이의를 인정합니다. ${SIDE[o.side]} 측 +10` : '이의를 기각합니다.', ok ? o.side : ''); break; }
       case 'star': this.add(d.s, 5); Snd.ok(); this.log({ k: 'star', side: d.s, text: '재판장 칭찬', name: '' }); this.banner(`훌륭한 변론입니다. ${SIDE[d.s]} 측 +5`, d.s); break;
       case 'ruleend': this.objDone = 1; this.why(D.obj); break;
       case 'help': this.help = !this.help; store.set('help', this.help); this.sheet(''); this.render(); break;
@@ -368,6 +368,7 @@ class Board {
       case 'sample': this.sheet(`<h2>예시 변론</h2><p class="sub">토론이 막힐 때 한 가지만 골라 보여 주세요.</p><div class="two">${['pro', 'con'].map(s => `<div class="smp ${s}"><h3>${SIDE[s]} 측</h3>${this.c[s].map(x => `<p><b>${esc(x.c)}</b><br>${esc(x.r)}</p>`).join('') || '<p>직접 만든 사건에는 예시가 없어요.</p>'}</div>`).join('')}</div>`, 1); break;
       case 'steps': this.sheet(`<h2>재판 순서</h2><p class="sub">누르면 그 순서로 바로 가요.</p><ol class="steps">${this.S.map((s, i) => `<li><button type="button" data-a="jump" data-i="${i}" class="${i === D.st.i ? 'on' : i < D.st.i ? 'past' : ''}"><span>${esc(s.t)}</span><small>${s.m ? (s.m >= 1 ? Math.floor(s.m) + '분' : '') + (s.m % 1 ? ' ' + Math.round((s.m % 1) * 60) + '초' : '') : ''}</small></button></li>`).join('')}</ol>`, 1); break;
       case 'snd': Snd.toggle(); this.menu(); break;
+      case 'sndt': if (!Snd.on) Snd.toggle(); Snd.gavel3(); setTimeout(() => Snd.objection('pro'), 1700); setTimeout(() => Snd.objection('con'), 4700); this.menu(); break;
       case 'bgm': Snd.bgm(); this.menu(); break;
       case 'full': try { document.fullscreenElement ? await document.exitFullscreen() : await document.documentElement.requestFullscreen(); } catch (e) { this.banner('이 화면에서는 전체 화면을 쓸 수 없어요'); } this.sheet(''); break;
       case 'paper': this.paper(); break;
@@ -381,7 +382,7 @@ class Board {
   }
   sheet(h, wide) { const el = $('#sheet', this.root); el.innerHTML = h ? `<div class="veil"><div class="sheet${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${h}<button type="button" class="close" data-a="x" aria-label="닫기"></button></div></div>` : ''; if (h) $('.sheet', el).focus?.(); }
   menu() {
-    const m = [['how', '하는 방법'], ['help', '진행 도우미 ' + (this.help ? '끄기' : '켜기')], ['jmode', '이의 판정: ' + (this.byJury ? '배심원' : '선생님')], ['steps', '재판 순서'], ['rules', '규칙 보기'], ['att', '출석 확인'], ['people', '참가자'], ['chats', '채팅 관리'], ['sample', '예시 변론'], ['snd', '효과음 ' + (Snd.on ? '끄기' : '켜기')], ['bgm', '배경음 ' + (Snd.music ? '끄기' : '켜기')], ['full', '전체 화면'], ['paper', '판결문'], ['csv', '학생 기록'], ['quit', '재판 끝내기']];
+    const m = [['how', '하는 방법'], ['help', '진행 도우미 ' + (this.help ? '끄기' : '켜기')], ['jmode', '이의 판정: ' + (this.byJury ? '배심원' : '선생님')], ['steps', '재판 순서'], ['rules', '규칙 보기'], ['att', '출석 확인'], ['people', '참가자'], ['chats', '채팅 관리'], ['sample', '예시 변론'], ['snd', '효과음 ' + (Snd.on ? '끄기' : '켜기')], ['sndt', '소리 들어 보기'], ['bgm', '배경음 ' + (Snd.music ? '끄기' : '켜기')], ['full', '전체 화면'], ['paper', '판결문'], ['csv', '학생 기록'], ['quit', '재판 끝내기']];
     const demo = this.opt.demo ? `<h3>학생 화면 미리 보기</h3><div class="grid3">${this.opt.demo.views(this).map(([u, t]) => btn('view', t, 'y', `data-u="${u}"`)).join('')}</div>` : '';
     this.sheet(`<h2>메뉴</h2><div class="grid3">${m.map(([a, t]) => btn(a, t, a === 'quit' ? 'no' : '')).join('')}</div>${demo}`);
   }
